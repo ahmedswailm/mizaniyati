@@ -26,6 +26,7 @@ npm run tauri build
 ```
 
 ## 👨‍💻 المطور والتواصل (Contact)
+- **الموقع الرسمي / الداعم (Namehub.io):** [Namehub.io](https://namehub.io)
 - **GitHub:** [ahmedswailm](https://github.com/ahmedswailm)
 - **Facebook:** [Ahmed Swailm](https://www.facebook.com/share/1JWXoARxr1/)
 - **Instagram:** [@ahmedswailm](https://www.instagram.com/ahmedswailm?dmpr=NXU2MDR2dzhvMjk2)

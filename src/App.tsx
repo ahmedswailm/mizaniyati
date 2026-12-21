@@ -917,6 +917,15 @@ export default function App() {
               </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <a
+                  className="btn btn-primary btn-sm"
+                  href="https://namehub.io"
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ textDecoration: "none" }}
+                >
+                  Namehub.io
+                </a>
+                <a
                   className="btn btn-sm"
                   href="https://github.com/ahmedswailm/mizaniyati"
                   target="_blank"
