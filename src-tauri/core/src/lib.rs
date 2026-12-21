@@ -198,6 +198,15 @@ pub struct NewRecurringTransaction {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BudgetRow {
+    pub id: i64,
+    pub category_id: i64,
+    pub month: String,
+    pub limit_amount: f64,
+    pub alert_threshold: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupPayload {
     pub version: String,
     pub exported_at: String,
@@ -206,6 +215,11 @@ pub struct BackupPayload {
     pub categories: Vec<Category>,
     pub transactions: Vec<Transaction>,
     pub loans: Vec<Loan>,
+    #[serde(default)]
+    pub loan_payments: Vec<LoanPayment>,
+    #[serde(default)]
+    pub budgets: Vec<BudgetRow>,
+    #[serde(default)]
     pub recurring_transactions: Vec<RecurringTransaction>,
 }
 
@@ -327,7 +341,7 @@ fn seed_defaults(conn: &Connection) -> SqlResult<()> {
         conn.query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0))?;
     if settings_count == 0 {
         conn.execute(
-            "INSERT INTO settings (key, value) VALUES ('currency', 'ج.م'), ('user_name', 'أحمد')",
+            "INSERT INTO settings (key, value) VALUES ('currency', 'ج.م'), ('user_name', 'مستخدم')",
             [],
         )?;
     }
@@ -453,6 +467,26 @@ pub fn create_wallet(conn: &Connection, input: NewWallet) -> SqlResult<Wallet> {
 }
 
 pub fn delete_wallet(conn: &Connection, id: i64) -> SqlResult<()> {
+    let tx_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM transactions WHERE wallet_id = ?1 OR to_wallet_id = ?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    let pay_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM loan_payments WHERE wallet_id = ?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    let rec_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM recurring_transactions WHERE wallet_id = ?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    if tx_count > 0 || pay_count > 0 || rec_count > 0 {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "لا يمكن حذف المحفظة لأنها مرتبطة بمعاملات أو دفعات سابقة".into(),
+        ));
+    }
     conn.execute("DELETE FROM wallets WHERE id = ?1", params![id])?;
     Ok(())
 }
@@ -992,9 +1026,25 @@ pub fn get_dashboard_summary(conn: &Connection, month: &str) -> SqlResult<Dashbo
     })
 }
 
+fn csv_escape(val: &str) -> String {
+    let trimmed = val.trim_start();
+    let safe = if trimmed.starts_with('=')
+        || trimmed.starts_with('+')
+        || trimmed.starts_with('-')
+        || trimmed.starts_with('@')
+        || val.starts_with('\t')
+        || val.starts_with('\r')
+    {
+        format!("'{}", val)
+    } else {
+        val.to_string()
+    };
+    format!("\"{}\"", safe.replace('"', "\"\""))
+}
+
 pub fn export_transactions_csv(conn: &Connection, month: Option<&str>) -> SqlResult<String> {
     let txs = list_transactions(conn, month)?;
-    let mut csv = String::from("\u{FEFF}التاريخ,النوع,المحفظة,التصنيف,المبلغ,الوصف\n");
+    let mut csv = String::from("\u{FEFF}التاريخ,النوع,المحفظة,إلى محفظة,التصنيف,المبلغ,الوصف\n");
     for t in txs {
         let type_ar = match t.tx_type.as_str() {
             "income" => "دخل",
@@ -1002,10 +1052,16 @@ pub fn export_transactions_csv(conn: &Connection, month: Option<&str>) -> SqlRes
             "transfer" => "تحويل",
             _ => &t.tx_type,
         };
-        let desc = t.description.replace('"', "\"\"");
+        let to_w = t.to_wallet_name.as_deref().unwrap_or("");
         csv.push_str(&format!(
-            "{},{},{},{},{:.2},\"{}\"\n",
-            t.tx_date, type_ar, t.wallet_name, t.category_name, t.amount, desc
+            "{},{},{},{},{},{:.2},{}\n",
+            csv_escape(&t.tx_date),
+            csv_escape(type_ar),
+            csv_escape(&t.wallet_name),
+            csv_escape(to_w),
+            csv_escape(&t.category_name),
+            t.amount,
+            csv_escape(&t.description)
         ));
     }
     Ok(csv)
@@ -1045,6 +1101,21 @@ pub fn set_pin(conn: &Connection, pin: Option<&str>) -> SqlResult<()> {
         params![hashed],
     )?;
     Ok(())
+}
+
+pub fn change_pin(
+    conn: &Connection,
+    current_pin: Option<&str>,
+    new_pin: Option<&str>,
+) -> SqlResult<bool> {
+    if has_pin(conn)? {
+        let cur = current_pin.unwrap_or("");
+        if !verify_pin(conn, cur)? {
+            return Ok(false);
+        }
+    }
+    set_pin(conn, new_pin)?;
+    Ok(true)
 }
 
 pub fn verify_pin(conn: &Connection, pin: &str) -> SqlResult<bool> {
@@ -1185,14 +1256,52 @@ pub fn process_due_recurring(conn: &mut Connection, today: &str) -> SqlResult<us
 
 // --- Backup & Restore ---
 pub fn export_backup_json(conn: &Connection) -> SqlResult<String> {
+    let mut lp_stmt = conn.prepare(
+        "SELECT lp.id, lp.loan_id, lp.wallet_id, w.name, lp.amount, lp.payment_date, lp.notes, lp.created_at
+         FROM loan_payments lp
+         JOIN wallets w ON lp.wallet_id = w.id
+         ORDER BY lp.id ASC",
+    )?;
+    let loan_payments: Vec<LoanPayment> = lp_stmt
+        .query_map([], |row| {
+            Ok(LoanPayment {
+                id: row.get(0)?,
+                loan_id: row.get(1)?,
+                wallet_id: row.get(2)?,
+                wallet_name: row.get(3)?,
+                amount: row.get(4)?,
+                payment_date: row.get(5)?,
+                notes: row.get(6)?,
+                created_at: row.get(7)?,
+            })
+        })?
+        .collect::<SqlResult<Vec<_>>>()?;
+
+    let mut b_stmt = conn.prepare(
+        "SELECT id, category_id, month, limit_amount, alert_threshold FROM budgets ORDER BY id ASC",
+    )?;
+    let budgets: Vec<BudgetRow> = b_stmt
+        .query_map([], |row| {
+            Ok(BudgetRow {
+                id: row.get(0)?,
+                category_id: row.get(1)?,
+                month: row.get(2)?,
+                limit_amount: row.get(3)?,
+                alert_threshold: row.get(4)?,
+            })
+        })?
+        .collect::<SqlResult<Vec<_>>>()?;
+
     let payload = BackupPayload {
-        version: "1.1.0".to_string(),
+        version: "1.1.1".to_string(),
         exported_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         settings: get_settings(conn)?,
         wallets: list_wallets(conn)?,
         categories: list_categories(conn)?,
         transactions: list_transactions(conn, None)?,
         loans: list_loans(conn)?,
+        loan_payments,
+        budgets,
         recurring_transactions: list_recurring(conn)?,
     };
     serde_json::to_string_pretty(&payload)
@@ -1203,6 +1312,12 @@ pub fn import_backup_json(conn: &mut Connection, json_str: &str) -> SqlResult<()
     let payload: BackupPayload = serde_json::from_str(json_str)
         .map_err(|e| rusqlite::Error::InvalidParameterName(e.to_string()))?;
 
+    if payload.version != "1.1.0" && payload.version != "1.1.1" {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "إصدار النسخة الاحتياطية غير مدعوم".into(),
+        ));
+    }
+
     let tx = conn.transaction()?;
     tx.execute_batch(
         "
@@ -1212,6 +1327,7 @@ pub fn import_backup_json(conn: &mut Connection, json_str: &str) -> SqlResult<()
         DELETE FROM recurring_transactions;
         DELETE FROM budgets;
         DELETE FROM wallets;
+        DELETE FROM categories;
         ",
     )?;
 
@@ -1219,6 +1335,13 @@ pub fn import_backup_json(conn: &mut Connection, json_str: &str) -> SqlResult<()
         "INSERT OR REPLACE INTO settings (key, value) VALUES ('currency', ?1), ('user_name', ?2)",
         params![payload.settings.currency, payload.settings.user_name],
     )?;
+
+    for c in payload.categories {
+        tx.execute(
+            "INSERT INTO categories (id, name, kind, icon, color) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![c.id, c.name, c.kind, c.icon, c.color],
+        )?;
+    }
 
     for w in payload.wallets {
         tx.execute(
@@ -1264,6 +1387,30 @@ pub fn import_backup_json(conn: &mut Connection, json_str: &str) -> SqlResult<()
                 l.notes,
                 l.created_at
             ],
+        )?;
+    }
+
+    for lp in payload.loan_payments {
+        tx.execute(
+            "INSERT INTO loan_payments (id, loan_id, wallet_id, amount, payment_date, notes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                lp.id,
+                lp.loan_id,
+                lp.wallet_id,
+                lp.amount,
+                lp.payment_date,
+                lp.notes,
+                lp.created_at
+            ],
+        )?;
+    }
+
+    for b in payload.budgets {
+        tx.execute(
+            "INSERT INTO budgets (id, category_id, month, limit_amount, alert_threshold)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![b.id, b.category_id, b.month, b.limit_amount, b.alert_threshold],
         )?;
     }
 
@@ -1471,5 +1618,82 @@ mod tests {
         let mut conn2 = init_in_memory().unwrap();
         import_backup_json(&mut conn2, &backup).unwrap();
         assert_eq!(list_recurring(&conn2).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_v111_trust_and_integrity() {
+        let mut conn = init_in_memory().unwrap();
+        let wallets = list_wallets(&conn).unwrap();
+        let cash_id = wallets[0].id;
+
+        // 1. change_pin requires current PIN
+        assert!(change_pin(&conn, None, Some("1234")).unwrap());
+        assert!(!change_pin(&conn, Some("0000"), Some("5678")).unwrap());
+        assert!(change_pin(&conn, Some("1234"), Some("5678")).unwrap());
+        assert!(verify_pin(&conn, "5678").unwrap());
+
+        // 2. CSV formula-injection guard
+        create_transaction(
+            &mut conn,
+            NewTransaction {
+                wallet_id: cash_id,
+                to_wallet_id: None,
+                category_id: Some(1),
+                tx_type: "expense".into(),
+                amount: 100.0,
+                description: "=CMD|calc".into(),
+                tx_date: "2026-12-20".into(),
+            },
+        )
+        .unwrap();
+        let csv = export_transactions_csv(&conn, Some("2026-12")).unwrap();
+        assert!(csv.contains("\"'=CMD|calc\""));
+
+        // 3. Wallet delete guard
+        assert!(delete_wallet(&conn, cash_id).is_err());
+
+        // 4. Full backup round-trip including loan_payments & budgets
+        let loan = create_loan(
+            &conn,
+            NewLoan {
+                person_or_entity: "اختبار".into(),
+                direction: "owed_by_me".into(),
+                principal_amount: 1000.0,
+                interest_rate: 0.0,
+                installments_count: 2,
+                start_date: "2026-12-01".into(),
+                due_date: "2027-02-01".into(),
+                notes: "".into(),
+            },
+        )
+        .unwrap();
+        record_loan_payment(
+            &mut conn,
+            NewLoanPayment {
+                loan_id: loan.id,
+                wallet_id: cash_id,
+                amount: 500.0,
+                payment_date: "2026-12-15".into(),
+                notes: "دفعة 1".into(),
+            },
+        )
+        .unwrap();
+        upsert_budget(
+            &conn,
+            UpsertBudget {
+                category_id: 1,
+                month: "2026-12".into(),
+                limit_amount: 2000.0,
+                alert_threshold: 80.0,
+            },
+        )
+        .unwrap();
+
+        let backup = export_backup_json(&conn).unwrap();
+        let mut conn2 = init_in_memory().unwrap();
+        import_backup_json(&mut conn2, &backup).unwrap();
+        assert_eq!(list_loan_payments(&conn2, loan.id).unwrap().len(), 1);
+        assert_eq!(list_budgets(&conn2, "2026-12").unwrap().len(), 1);
+        assert_eq!(list_categories(&conn2).unwrap().len(), 15);
     }
 }

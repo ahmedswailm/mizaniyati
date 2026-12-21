@@ -139,6 +139,16 @@ fn set_pin(state: tauri::State<AppState>, pin: Option<String>) -> Result<(), Str
 }
 
 #[tauri::command]
+fn change_pin(
+    state: tauri::State<AppState>,
+    current_pin: Option<String>,
+    new_pin: Option<String>,
+) -> Result<bool, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::change_pin(&conn, current_pin.as_deref(), new_pin.as_deref()).map_err(map_err)
+}
+
+#[tauri::command]
 fn verify_pin(state: tauri::State<AppState>, pin: String) -> Result<bool, String> {
     let conn = state.db.lock().map_err(map_err)?;
     db::verify_pin(&conn, &pin).map_err(map_err)
@@ -224,6 +234,7 @@ pub fn run() {
             export_transactions_csv,
             has_pin,
             set_pin,
+            change_pin,
             verify_pin,
             list_recurring,
             create_recurring,

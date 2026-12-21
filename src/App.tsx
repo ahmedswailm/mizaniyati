@@ -46,15 +46,36 @@ type Page =
   | "budgets"
   | "settings";
 
-const CURRENT_MONTH = "2026-12";
-const TODAY = "2026-12-21";
+function localIsoDate(d = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+const APP_VERSION = "1.1.1";
+
+function isNewerVersion(remoteTag: string, current: string): boolean {
+  const clean = (v: string) =>
+    v.replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const r = clean(remoteTag);
+  const c = clean(current);
+  for (let i = 0; i < Math.max(r.length, c.length); i++) {
+    const rv = r[i] || 0;
+    const cv = c[i] || 0;
+    if (rv > cv) return true;
+    if (rv < cv) return false;
+  }
+  return false;
+}
+
+const TODAY = localIsoDate();
+const CURRENT_MONTH = TODAY.slice(0, 7);
 
 export default function App() {
   const [page, setPage] = useState<Page>("dashboard");
   const [month, setMonth] = useState<string>(CURRENT_MONTH);
   const [settings, setSettings] = useState<AppSettings>({
     currency: "ج.م",
-    user_name: "أحمد",
+    user_name: "مستخدم",
   });
   const [wallets, setWallets] = useState<Wallet[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -69,6 +90,9 @@ export default function App() {
   const [locked, setLocked] = useState(false);
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState("");
+  const [pinAttempts, setPinAttempts] = useState(0);
+  const [pinLockUntil, setPinLockUntil] = useState(0);
+  const [currentPin, setCurrentPin] = useState("");
   const [newPin, setNewPin] = useState("");
 
   // Filters
@@ -76,7 +100,7 @@ export default function App() {
   const [txSearch, setTxSearch] = useState<string>("");
   const [loanTab, setLoanTab] = useState<"owed_by_me" | "owed_to_me">("owed_by_me");
 
-  // Modals
+  // Modals & Updates
   const [showTxModal, setShowTxModal] = useState(false);
   const [showRecurringModal, setShowRecurringModal] = useState(false);
   const [showWalletModal, setShowWalletModal] = useState(false);
@@ -87,42 +111,80 @@ export default function App() {
   const [loanPayments, setLoanPayments] = useState<LoanPayment[]>([]);
   const [showBudgetModal, setShowBudgetModal] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
+  const [updateInfo, setUpdateInfo] = useState<{ version: string; url: string } | null>(null);
+  const [updateStatus, setUpdateStatus] = useState("");
+
+  const checkForUpdates = async (manual = false) => {
+    try {
+      if (manual) setUpdateStatus("جاري التحقق من التحديثات...");
+      const res = await fetch(
+        "https://api.github.com/repos/ahmedswailm/mizaniyati/releases/latest",
+        { headers: { Accept: "application/vnd.github+json" } }
+      );
+      if (!res.ok) throw new Error("fetch failed");
+      const data = await res.json();
+      const tag = String(data.tag_name || "");
+      const url = String(
+        data.html_url || "https://github.com/ahmedswailm/mizaniyati/releases/latest"
+      );
+      if (tag && isNewerVersion(tag, APP_VERSION)) {
+        setUpdateInfo({ version: tag, url });
+        setUpdateStatus(`يتوفر إصدار جديد: ${tag}`);
+      } else {
+        setUpdateInfo(null);
+        if (manual) setUpdateStatus(`أنت تستخدم أحدث إصدار (v${APP_VERSION})`);
+      }
+    } catch {
+      if (manual) setUpdateStatus("تعذر الاتصال للتحقق من التحديثات");
+    }
+  };
 
   const refreshAll = async () => {
-    const [st, ws, cats, txs, recs, lns, bgs, sum, hasP] = await Promise.all([
-      api.getSettings(),
-      api.listWallets(),
-      api.listCategories(),
-      api.listTransactions(month),
-      api.listRecurring(),
-      api.listLoans(),
-      api.listBudgets(month),
-      api.getDashboardSummary(month),
-      api.hasPin(),
-    ]);
-    setSettings(st);
-    setWallets(ws);
-    setCategories(cats);
-    setTransactions(txs);
-    setRecurring(recs);
-    setLoans(lns);
-    setBudgets(bgs);
-    setSummary(sum);
-    setPinEnabled(hasP);
+    try {
+      const [st, ws, cats, txs, recs, lns, bgs, sum, hasP] = await Promise.all([
+        api.getSettings(),
+        api.listWallets(),
+        api.listCategories(),
+        api.listTransactions(month),
+        api.listRecurring(),
+        api.listLoans(),
+        api.listBudgets(month),
+        api.getDashboardSummary(month),
+        api.hasPin(),
+      ]);
+      setSettings(st);
+      setWallets(ws);
+      setCategories(cats);
+      setTransactions(txs);
+      setRecurring(recs);
+      setLoans(lns);
+      setBudgets(bgs);
+      setSummary(sum);
+      setPinEnabled(hasP);
+    } catch (err: any) {
+      setStatusMsg(err?.message || String(err));
+    }
   };
 
   useEffect(() => {
     (async () => {
       const hasP = await api.hasPin();
-      if (hasP) setLocked(true);
-      await api.processDueRecurring(TODAY);
-      await refreshAll();
+      if (hasP) {
+        setLocked(true);
+        setPinEnabled(true);
+      } else {
+        await api.processDueRecurring(TODAY);
+        await refreshAll();
+        checkForUpdates(false);
+      }
     })();
   }, []);
 
   useEffect(() => {
-    refreshAll();
-  }, [month]);
+    if (!locked) {
+      refreshAll();
+    }
+  }, [month, locked]);
 
   const fmt = (n: number) =>
     `${n.toLocaleString("en-US", {
@@ -227,13 +289,30 @@ export default function App() {
             className="form-grid"
             onSubmit={async (e) => {
               e.preventDefault();
+              const now = Date.now();
+              if (pinLockUntil > now) {
+                const secs = Math.ceil((pinLockUntil - now) / 1000);
+                setPinError(`محاولات كثيرة خاطئة. انتظر ${secs} ثانية.`);
+                return;
+              }
               const ok = await api.verifyPin(pinInput);
               if (ok) {
                 setLocked(false);
                 setPinInput("");
                 setPinError("");
+                setPinAttempts(0);
+                await api.processDueRecurring(TODAY);
+                await refreshAll();
               } else {
-                setPinError("الرقم السري غير صحيح");
+                const next = pinAttempts + 1;
+                setPinAttempts(next);
+                if (next >= 5) {
+                  setPinLockUntil(Date.now() + 15000);
+                  setPinAttempts(0);
+                  setPinError("محاولات كثيرة خاطئة. تم الإيقاف لمدة 15 ثانية.");
+                } else {
+                  setPinError("الرقم السري غير صحيح");
+                }
               }
             }}
           >
@@ -305,11 +384,51 @@ export default function App() {
           <div style={{ marginTop: 4, fontSize: "0.74rem" }}>
             الرصيد + مستحقاتك - ديونك
           </div>
+          <button
+            className="btn btn-sm"
+            style={{ width: "100%", marginTop: 10, justifyContent: "space-between" }}
+            onClick={() => checkForUpdates(true)}
+          >
+            <span>الإصدار v{APP_VERSION}</span>
+            <span style={{ color: updateInfo ? "var(--warning)" : "var(--primary)", fontSize: "0.74rem" }}>
+              {updateInfo ? "تحديث متاح!" : "تحقق من التحديث"}
+            </span>
+          </button>
+          {updateStatus && !updateInfo && (
+            <div style={{ marginTop: 6, fontSize: "0.72rem", color: "var(--text-muted)" }}>
+              {updateStatus}
+            </div>
+          )}
         </div>
       </aside>
 
       {/* Main Content */}
       <main className="main-area">
+        {updateInfo && (
+          <div className="alert-banner alert-warning" style={{ marginBottom: 16 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <RefreshCw size={16} />
+              <span>يتوفر إصدار جديد من ميزانيتي ({updateInfo.version})</span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <a
+                className="btn btn-primary btn-sm"
+                href={updateInfo.url}
+                target="_blank"
+                rel="noreferrer"
+                style={{ textDecoration: "none" }}
+              >
+                تحميل التحديث
+              </a>
+              <button
+                className="btn-danger-ghost"
+                onClick={() => setUpdateInfo(null)}
+              >
+                <X size={15} />
+              </button>
+            </div>
+          </div>
+        )}
         <header className="topbar">
           <div className="page-title">
             <h1>{pageMeta[page].title}</h1>
@@ -543,6 +662,7 @@ export default function App() {
                 txs={transactions.slice(0, 5)}
                 fmt={fmt}
                 onDelete={async (id) => {
+                  if (!window.confirm("هل أنت متأكد من حذف هذه المعاملة؟ سيتم عكس أثرها على رصيد المحفظة.")) return;
                   await api.deleteTransaction(id);
                   refreshAll();
                 }}
@@ -584,6 +704,7 @@ export default function App() {
               txs={filteredTxs}
               fmt={fmt}
               onDelete={async (id) => {
+                if (!window.confirm("هل أنت متأكد من حذف هذه المعاملة؟ سيتم عكس أثرها على رصيد المحفظة.")) return;
                 await api.deleteTransaction(id);
                 refreshAll();
               }}
@@ -696,6 +817,7 @@ export default function App() {
                             <button
                               className="btn-danger-ghost"
                               onClick={async () => {
+                                if (!window.confirm(`هل تريد حذف المعاملة المتكررة "${r.description}"؟`)) return;
                                 await api.deleteRecurring(r.id);
                                 refreshAll();
                               }}
@@ -898,6 +1020,7 @@ export default function App() {
                         <button
                           className="btn btn-danger-ghost btn-sm"
                           onClick={async () => {
+                            if (!window.confirm(`هل أنت متأكد من حذف سجل "${loan.person_or_entity}" وسجل دفعاته؟`)) return;
                             await api.deleteLoan(loan.id);
                             refreshAll();
                           }}
@@ -949,8 +1072,13 @@ export default function App() {
                     <button
                       className="btn-danger-ghost"
                       onClick={async () => {
-                        await api.deleteWallet(w.id);
-                        refreshAll();
+                        if (!window.confirm(`هل أنت متأكد من حذف محفظة "${w.name}"؟`)) return;
+                        try {
+                          await api.deleteWallet(w.id);
+                          refreshAll();
+                        } catch (err: any) {
+                          window.alert(err?.message || String(err));
+                        }
                       }}
                     >
                       <Trash2 size={16} />
@@ -1021,6 +1149,7 @@ export default function App() {
                         <button
                           className="btn-danger-ghost"
                           onClick={async () => {
+                            if (!window.confirm(`هل تريد حذف ميزانية "${b.category_name}"؟`)) return;
                             await api.deleteBudget(b.id);
                             refreshAll();
                           }}
@@ -1126,14 +1255,32 @@ export default function App() {
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (!newPin.trim()) return;
-                  await api.setPin(newPin.trim());
+                  const ok = await api.changePin(pinEnabled ? currentPin : null, newPin.trim());
+                  if (!ok) {
+                    setStatusMsg("الرقم السري الحالي غير صحيح");
+                    return;
+                  }
+                  setCurrentPin("");
                   setNewPin("");
-                  setStatusMsg("تم حفظ الرقم السري لقفل التطبيق بنجاح");
+                  setStatusMsg("تم حفظ الرقم السري لقفل الواجهة بنجاح");
                   refreshAll();
                 }}
               >
+                {pinEnabled && (
+                  <div className="field">
+                    <label>الرقم السري الحالي</label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      className="input"
+                      placeholder="••••"
+                      value={currentPin}
+                      onChange={(e) => setCurrentPin(e.target.value)}
+                    />
+                  </div>
+                )}
                 <div className="field">
-                  <label>{pinEnabled ? "تغيير الرقم السري" : "تعيين رقم سري جديد"}</label>
+                  <label>{pinEnabled ? "الرقم السري الجديد" : "تعيين رقم سري جديد"}</label>
                   <input
                     type="password"
                     inputMode="numeric"
@@ -1153,7 +1300,12 @@ export default function App() {
                       type="button"
                       className="btn"
                       onClick={async () => {
-                        await api.setPin(null);
+                        const ok = await api.changePin(currentPin, null);
+                        if (!ok) {
+                          setStatusMsg("أدخل الرقم السري الحالي أولاً لإلغاء القفل");
+                          return;
+                        }
+                        setCurrentPin("");
                         setStatusMsg("تم إلغاء قفل التطبيق");
                         refreshAll();
                       }}
@@ -1170,7 +1322,7 @@ export default function App() {
                 <div className="card-title">النسخ الاحتياطي والاستعادة</div>
               </div>
               <p style={{ fontSize: "0.86rem", color: "var(--text-muted)", marginBottom: 14 }}>
-                احفظ نسخة احتياطية كاملة من محافظك ومعاملاتك وقروضك بصيغة JSON أو استعدها في أي وقت.
+                احفظ نسخة احتياطية كاملة من محافظك ومعاملاتك وقروضك وميزانياتك بصيغة JSON أو استعدها في أي وقت.
               </p>
               <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                 <button
@@ -1199,11 +1351,17 @@ export default function App() {
                     style={{ display: "none" }}
                     onChange={async (e) => {
                       const file = e.target.files?.[0];
+                      e.target.value = "";
                       if (!file) return;
-                      const text = await file.text();
-                      await api.importBackupJson(text);
-                      setStatusMsg("تمت استعادة النسخة الاحتياطية بنجاح");
-                      refreshAll();
+                      if (!window.confirm("سيتم استبدال جميع البيانات الحالية بمحتوى النسخة الاحتياطية. هل تريد المتابعة؟")) return;
+                      try {
+                        const text = await file.text();
+                        await api.importBackupJson(text);
+                        setStatusMsg("تمت استعادة النسخة الاحتياطية بنجاح");
+                        refreshAll();
+                      } catch (err: any) {
+                        setStatusMsg(err?.message || "فشل استيراد النسخة الاحتياطية");
+                      }
                     }}
                   />
                 </label>
@@ -1218,7 +1376,7 @@ export default function App() {
             <div className="card">
               <div className="card-header">
                 <div className="card-title">حول التطبيق والحقوق والتواصل</div>
-                <span className="badge badge-income">v1.1.0</span>
+                <span className="badge badge-income">v1.1.1</span>
               </div>
               <p style={{ fontSize: "0.9rem", color: "var(--text-muted)", marginBottom: 14 }}>
                 تطبيق <strong>ميزانيتي</strong> لإدارة المصاريف الشخصية والقروض والمديونية،

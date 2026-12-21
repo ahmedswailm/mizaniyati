@@ -20,6 +20,15 @@ import type {
 const isTauri = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+function demoHashPin(pin: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < pin.length; i++) {
+    h ^= pin.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
 // --- Browser Preview Fallback (mirrors Rust SQLite logic using localStorage) ---
 const STORAGE_KEY = "masarifi_demo_v1";
 
@@ -50,10 +59,15 @@ function getInitialDemoStore(): DemoStore {
     { id: 4, name: "فواتير وكهرباء", kind: "expense", icon: "zap", color: "#eab308" },
     { id: 5, name: "صحة وعلاج", kind: "expense", icon: "heart", color: "#ef4444" },
     { id: 6, name: "تسوق وملابس", kind: "expense", icon: "shopping-bag", color: "#ec4899" },
-    { id: 7, name: "أقساط وسداد ديون", kind: "expense", icon: "landmark", color: "#64748b" },
-    { id: 8, name: "الراتب الشهري", kind: "income", icon: "briefcase", color: "#10b981" },
-    { id: 9, name: "عمل حر / إضافي", kind: "income", icon: "laptop", color: "#22c55e" },
-    { id: 10, name: "تحصيل دين", kind: "income", icon: "coins", color: "#84cc16" },
+    { id: 7, name: "تعليم وتطوير", kind: "expense", icon: "book", color: "#06b6d4" },
+    { id: 8, name: "ترفيه وخروجات", kind: "expense", icon: "gamepad", color: "#14b8a6" },
+    { id: 9, name: "أقساط وسداد ديون", kind: "expense", icon: "landmark", color: "#64748b" },
+    { id: 10, name: "مصاريف أخرى", kind: "expense", icon: "tag", color: "#94a3b8" },
+    { id: 11, name: "الراتب الشهري", kind: "income", icon: "briefcase", color: "#10b981" },
+    { id: 12, name: "عمل حر / إضافي", kind: "income", icon: "laptop", color: "#22c55e" },
+    { id: 13, name: "أرباح واستثمار", kind: "income", icon: "trending-up", color: "#059669" },
+    { id: 14, name: "تحصيل دين", kind: "income", icon: "coins", color: "#84cc16" },
+    { id: 15, name: "دخل آخر", kind: "income", icon: "plus-circle", color: "#14b8a6" },
   ];
   const wallets: Wallet[] = [
     { id: 1, name: "المحفظة النقدية (كاش)", wallet_type: "cash", balance: 4250, color: "#10b981", created_at: "2026-12-01" },
@@ -61,14 +75,14 @@ function getInitialDemoStore(): DemoStore {
     { id: 3, name: "فودافون كاش", wallet_type: "ewallet", balance: 3150, color: "#ef4444", created_at: "2026-12-01" },
   ];
   const transactions: Transaction[] = [
-    { id: 1, wallet_id: 2, wallet_name: "الحساب البنكي (CIB)", to_wallet_id: null, to_wallet_name: null, category_id: 8, category_name: "الراتب الشهري", category_color: "#10b981", tx_type: "income", amount: 22000, description: "راتب شهر ديسمبر", tx_date: "2026-12-01", created_at: "2026-12-01" },
-    { id: 2, wallet_id: 1, wallet_name: "المحفظة النقدية (كاش)", to_wallet_id: null, to_wallet_name: null, category_id: 9, category_name: "عمل حر / إضافي", category_color: "#22c55e", tx_type: "income", amount: 4500, description: "مشروع تصميم واجهة", tx_date: "2026-12-08", created_at: "2026-12-08" },
+    { id: 1, wallet_id: 2, wallet_name: "الحساب البنكي (CIB)", to_wallet_id: null, to_wallet_name: null, category_id: 11, category_name: "الراتب الشهري", category_color: "#10b981", tx_type: "income", amount: 22000, description: "راتب شهر ديسمبر", tx_date: "2026-12-01", created_at: "2026-12-01" },
+    { id: 2, wallet_id: 1, wallet_name: "المحفظة النقدية (كاش)", to_wallet_id: null, to_wallet_name: null, category_id: 12, category_name: "عمل حر / إضافي", category_color: "#22c55e", tx_type: "income", amount: 4500, description: "مشروع تصميم واجهة", tx_date: "2026-12-08", created_at: "2026-12-08" },
     { id: 3, wallet_id: 2, wallet_name: "الحساب البنكي (CIB)", to_wallet_id: null, to_wallet_name: null, category_id: 3, category_name: "سكن وإيجار", category_color: "#8b5cf6", tx_type: "expense", amount: 5500, description: "إيجار الشقة", tx_date: "2026-12-02", created_at: "2026-12-02" },
     { id: 4, wallet_id: 1, wallet_name: "المحفظة النقدية (كاش)", to_wallet_id: null, to_wallet_name: null, category_id: 1, category_name: "طعام ومشروبات", category_color: "#f97316", tx_type: "expense", amount: 2850, description: "سوبر ماركت ومستلزمات البيت", tx_date: "2026-12-06", created_at: "2026-12-06" },
     { id: 5, wallet_id: 3, wallet_name: "فودافون كاش", to_wallet_id: null, to_wallet_name: null, category_id: 4, category_name: "فواتير وكهرباء", category_color: "#eab308", tx_type: "expense", amount: 950, description: "فاتورة الإنترنت والكهرباء", tx_date: "2026-12-10", created_at: "2026-12-10" },
     { id: 6, wallet_id: 1, wallet_name: "المحفظة النقدية (كاش)", to_wallet_id: null, to_wallet_name: null, category_id: 2, category_name: "مواصلات وبنزين", category_color: "#3b82f6", tx_type: "expense", amount: 1100, description: "تفويل بنزين وأوبر", tx_date: "2026-12-14", created_at: "2026-12-14" },
     { id: 7, wallet_id: 2, wallet_name: "الحساب البنكي (CIB)", to_wallet_id: null, to_wallet_name: null, category_id: 6, category_name: "تسوق وملابس", category_color: "#ec4899", tx_type: "expense", amount: 1800, description: "ملابس شتوية", tx_date: "2026-12-16", created_at: "2026-12-16" },
-    { id: 8, wallet_id: 2, wallet_name: "الحساب البنكي (CIB)", to_wallet_id: null, to_wallet_name: null, category_id: 7, category_name: "أقساط وسداد ديون", category_color: "#64748b", tx_type: "expense", amount: 2500, description: "قسط قرض السيارة", tx_date: "2026-12-18", created_at: "2026-12-18" },
+    { id: 8, wallet_id: 2, wallet_name: "الحساب البنكي (CIB)", to_wallet_id: null, to_wallet_name: null, category_id: 9, category_name: "أقساط وسداد ديون", category_color: "#64748b", tx_type: "expense", amount: 2500, description: "قسط قرض السيارة", tx_date: "2026-12-18", created_at: "2026-12-18" },
   ];
   const loans: Loan[] = [
     {
@@ -127,7 +141,7 @@ function getInitialDemoStore(): DemoStore {
     { id: 3, category_id: 6, month: "2026-12", limit_amount: 2500, alert_threshold: 80 },
   ];
   const store: DemoStore = {
-    settings: { currency: "ج.م", user_name: "أحمد" },
+    settings: { currency: "ج.م", user_name: "مستخدم" },
     wallets,
     categories,
     transactions,
@@ -207,6 +221,11 @@ export const api = {
   async deleteWallet(id: number): Promise<void> {
     if (isTauri()) return invoke("delete_wallet", { id });
     const s = getInitialDemoStore();
+    const hasTx = s.transactions.some((t) => t.wallet_id === id || t.to_wallet_id === id);
+    const hasPay = s.loan_payments.some((p) => p.wallet_id === id);
+    if (hasTx || hasPay) {
+      throw new Error("لا يمكن حذف المحفظة لأنها مرتبطة بمعاملات أو دفعات سابقة");
+    }
     s.wallets = s.wallets.filter((w) => w.id !== id);
     saveDemoStore(s);
   },
@@ -423,13 +442,22 @@ export const api = {
       }))
       .sort((a, b) => b.total - a.total);
 
-    const monthly_trend: { month: string; income: number; expense: number }[] = [
-      { month: "2026-08", income: 19500, expense: 14200 },
-      { month: "2026-09", income: 21000, expense: 15800 },
-      { month: "2026-10", income: 20500, expense: 13900 },
-      { month: "2026-11", income: 23000, expense: 16400 },
-      { month: month, income: monthly_income, expense: monthly_expense },
-    ];
+    const trendMap = new Map<string, { income: number; expense: number }>();
+    for (const t of s.transactions) {
+      if (t.tx_type !== "income" && t.tx_type !== "expense") continue;
+      const m = t.tx_date.slice(0, 7);
+      const cur = trendMap.get(m) || { income: 0, expense: 0 };
+      if (t.tx_type === "income") cur.income += t.amount;
+      else cur.expense += t.amount;
+      trendMap.set(m, cur);
+    }
+    if (!trendMap.has(month)) {
+      trendMap.set(month, { income: monthly_income, expense: monthly_expense });
+    }
+    const monthly_trend = Array.from(trendMap.entries())
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .slice(-6)
+      .map(([m, v]) => ({ month: m, income: v.income, expense: v.expense }));
 
     const budget_alerts = computeDemoBudgets(s, month).filter(
       (b) => b.alert_state !== "ok"
@@ -450,28 +478,45 @@ export const api = {
   },
   async exportTransactionsCsv(month?: string): Promise<string> {
     if (isTauri()) return invoke("export_transactions_csv", { month: month || null });
+    const csvEscape = (val: string) => {
+      const trimmed = val.trimStart();
+      const safe = /^[=+\-@]/.test(trimmed) || /^[\t\r]/.test(val) ? `'${val}` : val;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const txs = await this.listTransactions(month);
-    let csv = "\uFEFFالتاريخ,النوع,المحفظة,التصنيف,المبلغ,الوصف\n";
+    let csv = "\uFEFFالتاريخ,النوع,المحفظة,إلى محفظة,التصنيف,المبلغ,الوصف\n";
     for (const t of txs) {
       const typeAr =
         t.tx_type === "income" ? "دخل" : t.tx_type === "expense" ? "مصروف" : "تحويل";
-      csv += `${t.tx_date},${typeAr},${t.wallet_name},${t.category_name},${t.amount.toFixed(2)},"${t.description.replace(/"/g, '""')}"\n`;
+      csv += `${csvEscape(t.tx_date)},${csvEscape(typeAr)},${csvEscape(t.wallet_name)},${csvEscape(t.to_wallet_name || "")},${csvEscape(t.category_name)},${t.amount.toFixed(2)},${csvEscape(t.description)}\n`;
     }
     return csv;
   },
   async hasPin(): Promise<boolean> {
     if (isTauri()) return invoke("has_pin");
-    return Boolean(localStorage.getItem("masarifi_demo_pin"));
+    return Boolean(localStorage.getItem("masarifi_demo_pin_hash"));
   },
   async setPin(pin: string | null): Promise<void> {
     if (isTauri()) return invoke("set_pin", { pin });
-    if (pin && pin.trim()) localStorage.setItem("masarifi_demo_pin", pin.trim());
-    else localStorage.removeItem("masarifi_demo_pin");
+    if (pin && pin.trim()) {
+      localStorage.setItem("masarifi_demo_pin_hash", demoHashPin(pin.trim()));
+    } else {
+      localStorage.removeItem("masarifi_demo_pin_hash");
+    }
+  },
+  async changePin(currentPin: string | null, newPin: string | null): Promise<boolean> {
+    if (isTauri()) return invoke("change_pin", { currentPin, newPin });
+    const stored = localStorage.getItem("masarifi_demo_pin_hash");
+    if (stored && stored !== demoHashPin((currentPin || "").trim())) {
+      return false;
+    }
+    await this.setPin(newPin);
+    return true;
   },
   async verifyPin(pin: string): Promise<boolean> {
     if (isTauri()) return invoke("verify_pin", { pin });
-    const stored = localStorage.getItem("masarifi_demo_pin");
-    return !stored || stored === pin.trim();
+    const stored = localStorage.getItem("masarifi_demo_pin_hash");
+    return !stored || stored === demoHashPin(pin.trim());
   },
   async listRecurring(): Promise<RecurringTransaction[]> {
     if (isTauri()) return invoke("list_recurring");
@@ -578,9 +623,15 @@ export const api = {
     const recurring_transactions = await this.listRecurring();
     return JSON.stringify(
       {
-        version: "1.1.0",
+        version: "1.1.1",
         exported_at: new Date().toISOString(),
-        ...s,
+        settings: s.settings,
+        wallets: s.wallets,
+        categories: s.categories,
+        transactions: s.transactions,
+        loans: s.loans,
+        loan_payments: s.loan_payments,
+        budgets: s.budgets,
         recurring_transactions,
       },
       null,
@@ -590,14 +641,26 @@ export const api = {
   async importBackupJson(jsonStr: string): Promise<void> {
     if (isTauri()) return invoke("import_backup_json", { jsonStr });
     const parsed = JSON.parse(jsonStr);
-    if (parsed.wallets && parsed.transactions) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
-      if (parsed.recurring_transactions) {
-        localStorage.setItem(
-          "masarifi_demo_recurring",
-          JSON.stringify(parsed.recurring_transactions)
-        );
-      }
+    if (parsed.version !== "1.1.0" && parsed.version !== "1.1.1") {
+      throw new Error("إصدار النسخة الاحتياطية غير مدعوم");
+    }
+    const cur = getInitialDemoStore();
+    const nextStore: DemoStore = {
+      settings: parsed.settings || cur.settings,
+      wallets: parsed.wallets || [],
+      categories: parsed.categories || cur.categories,
+      transactions: parsed.transactions || [],
+      loans: parsed.loans || [],
+      loan_payments: parsed.loan_payments || [],
+      budgets: parsed.budgets || [],
+      nextId: Math.max(cur.nextId, 200),
+    };
+    saveDemoStore(nextStore);
+    if (parsed.recurring_transactions) {
+      localStorage.setItem(
+        "masarifi_demo_recurring",
+        JSON.stringify(parsed.recurring_transactions)
+      );
     }
   },
 };
