@@ -21,6 +21,8 @@
    Get-FileHash .\Mizaniyati_<version>_x64-setup.exe -Algorithm SHA256
    ```
 
+> Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+
 ## ✨ المميزات الرئيسية
 - **لوحة تحكم شاملة (Dashboard):** إجمالي الأرصدة، دخل ومصاريف الشهر، صافي الثروة، ورسوم بيانية تفاعلية.
 - **إدارة المحافظ والحسابات (Multi-Wallets):** كاش، حسابات بنكية، محافظ إلكترونية (فودافون كاش / انستاباي)، وبطاقات ائتمان مع دعم التحويل بين المحافظ.
@@ -53,6 +55,11 @@ npm run tauri build
 - **Facebook:** [Ahmed Swailm](https://www.facebook.com/share/1JWXoARxr1/)
 - **Instagram:** [@ahmedswailm](https://www.instagram.com/ahmedswailm?dmpr=NXU2MDR2dzhvMjk2)
 - **X (Twitter):** [@Ahmed_Swailm](https://x.com/Ahmed_Swailm)
+
+## 🔐 سياسة التوقيع الرقمي (Code Signing Policy)
+Only binaries built by GitHub Actions from tagged releases of this public repository are submitted for signing. No locally built binaries are signed.
+- **Maintainer / Approver:** Ahmed Swailm (`@ahmedswailm`)
+- **Attribution:** Free code signing provided by SignPath.io, certificate by SignPath Foundation.
 
 ## 📄 الحقوق والترخيص (License)
 هذا المشروع مرخص تحت رخصة **MIT** — جميع الحقوق محفوظة © 2026 **Ahmed Swailm**. راجع ملف [LICENSE](./LICENSE) للتفاصيل.
