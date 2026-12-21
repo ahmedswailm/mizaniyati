@@ -223,6 +223,24 @@ pub struct BackupPayload {
     pub recurring_transactions: Vec<RecurringTransaction>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpcomingObligation {
+    pub title: String,
+    pub kind: String, // "installment" | "recurring_expense" | "recurring_income"
+    pub due_date: String,
+    pub amount: f64,
+    pub source_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CashFlowForecast {
+    pub total_balance: f64,
+    pub upcoming_30d_obligations: f64,
+    pub upcoming_30d_income: f64,
+    pub safe_to_spend: f64,
+    pub items: Vec<UpcomingObligation>,
+}
+
 pub fn init_db(path: &Path) -> SqlResult<Connection> {
     let conn = Connection::open(path)?;
     setup_schema(&conn)?;
@@ -331,8 +349,27 @@ fn setup_schema(conn: &Connection) -> SqlResult<()> {
             FOREIGN KEY (wallet_id) REFERENCES wallets(id) ON DELETE CASCADE,
             FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL
         );
+
+        CREATE INDEX IF NOT EXISTS idx_tx_date_cat ON transactions(tx_date, category_id);
+        CREATE INDEX IF NOT EXISTS idx_loan_pay_loan ON loan_payments(loan_id);
         ",
     )?;
+
+    let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if user_version < 1 {
+        let has_col: bool = conn
+            .prepare("PRAGMA table_info(transactions)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|c| c == "loan_payment_id");
+        if !has_col {
+            conn.execute(
+                "ALTER TABLE transactions ADD COLUMN loan_payment_id INTEGER",
+                [],
+            )?;
+        }
+        conn.execute("PRAGMA user_version = 1", [])?;
+    }
     Ok(())
 }
 
@@ -450,6 +487,27 @@ pub fn create_wallet(conn: &Connection, input: NewWallet) -> SqlResult<Wallet> {
         params![input.name, input.wallet_type, input.balance, input.color, now],
     )?;
     let id = conn.last_insert_rowid();
+    conn.query_row(
+        "SELECT id, name, wallet_type, balance, color, created_at FROM wallets WHERE id = ?1",
+        params![id],
+        |row| {
+            Ok(Wallet {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                wallet_type: row.get(2)?,
+                balance: row.get(3)?,
+                color: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        },
+    )
+}
+
+pub fn update_wallet(conn: &Connection, id: i64, input: NewWallet) -> SqlResult<Wallet> {
+    conn.execute(
+        "UPDATE wallets SET name = ?1, wallet_type = ?2, balance = ?3, color = ?4 WHERE id = ?5",
+        params![input.name, input.wallet_type, input.balance, input.color, id],
+    )?;
     conn.query_row(
         "SELECT id, name, wallet_type, balance, color, created_at FROM wallets WHERE id = ?1",
         params![id],
@@ -615,12 +673,17 @@ pub fn create_transaction(conn: &mut Connection, input: NewTransaction) -> SqlRe
 
 pub fn delete_transaction(conn: &mut Connection, id: i64) -> SqlResult<()> {
     let tx = conn.transaction()?;
-    let (wallet_id, to_wallet_id, tx_type, amount): (i64, Option<i64>, String, f64) = tx
-        .query_row(
-            "SELECT wallet_id, to_wallet_id, tx_type, amount FROM transactions WHERE id = ?1",
-            params![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
+    let (wallet_id, to_wallet_id, tx_type, amount, loan_payment_id): (
+        i64,
+        Option<i64>,
+        String,
+        f64,
+        Option<i64>,
+    ) = tx.query_row(
+        "SELECT wallet_id, to_wallet_id, tx_type, amount, loan_payment_id FROM transactions WHERE id = ?1",
+        params![id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )?;
 
     match tx_type.as_str() {
         "expense" => {
@@ -650,9 +713,123 @@ pub fn delete_transaction(conn: &mut Connection, id: i64) -> SqlResult<()> {
         _ => {}
     }
 
+    if let Some(lp_id) = loan_payment_id {
+        if let Ok((loan_id, lp_amount)) = tx.query_row(
+            "SELECT loan_id, amount FROM loan_payments WHERE id = ?1",
+            params![lp_id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)),
+        ) {
+            tx.execute("DELETE FROM loan_payments WHERE id = ?1", params![lp_id])?;
+            tx.execute(
+                "UPDATE loans SET paid_amount = MAX(0.0, paid_amount - ?1), status = 'active' WHERE id = ?2",
+                params![lp_amount, loan_id],
+            )?;
+        }
+    }
+
     tx.execute("DELETE FROM transactions WHERE id = ?1", params![id])?;
     tx.commit()?;
     Ok(())
+}
+
+pub fn update_transaction(
+    conn: &mut Connection,
+    id: i64,
+    input: NewTransaction,
+) -> SqlResult<Transaction> {
+    if input.amount <= 0.0 {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "المبلغ يجب أن يكون أكبر من صفر".into(),
+        ));
+    }
+    let tx = conn.transaction()?;
+    let (old_wallet_id, old_to_wallet_id, old_tx_type, old_amount): (
+        i64,
+        Option<i64>,
+        String,
+        f64,
+    ) = tx.query_row(
+        "SELECT wallet_id, to_wallet_id, tx_type, amount FROM transactions WHERE id = ?1",
+        params![id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+
+    // Reverse old balance effect
+    match old_tx_type.as_str() {
+        "expense" => {
+            tx.execute(
+                "UPDATE wallets SET balance = balance + ?1 WHERE id = ?2",
+                params![old_amount, old_wallet_id],
+            )?;
+        }
+        "income" => {
+            tx.execute(
+                "UPDATE wallets SET balance = balance - ?1 WHERE id = ?2",
+                params![old_amount, old_wallet_id],
+            )?;
+        }
+        "transfer" => {
+            tx.execute(
+                "UPDATE wallets SET balance = balance + ?1 WHERE id = ?2",
+                params![old_amount, old_wallet_id],
+            )?;
+            if let Some(to_id) = old_to_wallet_id {
+                tx.execute(
+                    "UPDATE wallets SET balance = balance - ?1 WHERE id = ?2",
+                    params![old_amount, to_id],
+                )?;
+            }
+        }
+        _ => {}
+    }
+
+    // Apply new balance effect
+    match input.tx_type.as_str() {
+        "expense" => {
+            tx.execute(
+                "UPDATE wallets SET balance = balance - ?1 WHERE id = ?2",
+                params![input.amount, input.wallet_id],
+            )?;
+        }
+        "income" => {
+            tx.execute(
+                "UPDATE wallets SET balance = balance + ?1 WHERE id = ?2",
+                params![input.amount, input.wallet_id],
+            )?;
+        }
+        "transfer" => {
+            let to_id = input.to_wallet_id.ok_or_else(|| {
+                rusqlite::Error::InvalidParameterName("يجب تحديد المحفظة المحول إليها".into())
+            })?;
+            tx.execute(
+                "UPDATE wallets SET balance = balance - ?1 WHERE id = ?2",
+                params![input.amount, input.wallet_id],
+            )?;
+            tx.execute(
+                "UPDATE wallets SET balance = balance + ?1 WHERE id = ?2",
+                params![input.amount, to_id],
+            )?;
+        }
+        _ => {}
+    }
+
+    tx.execute(
+        "UPDATE transactions SET wallet_id = ?1, to_wallet_id = ?2, category_id = ?3, tx_type = ?4, amount = ?5, description = ?6, tx_date = ?7 WHERE id = ?8",
+        params![
+            input.wallet_id,
+            input.to_wallet_id,
+            input.category_id,
+            input.tx_type,
+            input.amount,
+            input.description,
+            input.tx_date,
+            id
+        ],
+    )?;
+    tx.commit()?;
+
+    let items = list_transactions(conn, None)?;
+    Ok(items.into_iter().find(|t| t.id == id).unwrap())
 }
 
 // --- Loans & Debts ---
@@ -779,6 +956,7 @@ pub fn record_loan_payment(conn: &mut Connection, input: NewLoanPayment) -> SqlR
             now
         ],
     )?;
+    let lp_id = tx.last_insert_rowid();
 
     let new_paid = paid_amount + input.amount;
     let new_status = if new_paid + 0.001 >= total_amount {
@@ -820,8 +998,8 @@ pub fn record_loan_payment(conn: &mut Connection, input: NewLoanPayment) -> SqlR
         .ok();
 
     tx.execute(
-        "INSERT INTO transactions (wallet_id, to_wallet_id, category_id, tx_type, amount, description, tx_date, created_at)
-         VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO transactions (wallet_id, to_wallet_id, category_id, tx_type, amount, description, tx_date, created_at, loan_payment_id)
+         VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             input.wallet_id,
             cat_id,
@@ -829,7 +1007,8 @@ pub fn record_loan_payment(conn: &mut Connection, input: NewLoanPayment) -> SqlR
             input.amount,
             desc,
             input.payment_date,
-            now
+            now,
+            lp_id
         ],
     )?;
 
@@ -934,6 +1113,112 @@ pub fn upsert_budget(conn: &Connection, input: UpsertBudget) -> SqlResult<Vec<Bu
 pub fn delete_budget(conn: &Connection, id: i64) -> SqlResult<()> {
     conn.execute("DELETE FROM budgets WHERE id = ?1", params![id])?;
     Ok(())
+}
+
+pub fn copy_budgets_from_month(
+    conn: &Connection,
+    from_month: &str,
+    to_month: &str,
+) -> SqlResult<Vec<BudgetStatus>> {
+    conn.execute(
+        "INSERT OR IGNORE INTO budgets (category_id, month, limit_amount, alert_threshold)
+         SELECT category_id, ?2, limit_amount, alert_threshold FROM budgets WHERE month = ?1",
+        params![from_month, to_month],
+    )?;
+    list_budgets(conn, to_month)
+}
+
+pub fn get_cash_flow_forecast(conn: &Connection, today: &str) -> SqlResult<CashFlowForecast> {
+    use chrono::Datelike;
+    let total_balance: f64 = conn
+        .query_row("SELECT COALESCE(SUM(balance), 0.0) FROM wallets", [], |r| {
+            r.get(0)
+        })?;
+
+    let today_date = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d")
+        .unwrap_or_else(|_| Local::now().date_naive());
+    let end_date = today_date + chrono::Duration::days(30);
+    let end_str = end_date.format("%Y-%m-%d").to_string();
+
+    let mut items: Vec<UpcomingObligation> = Vec::new();
+    let mut upcoming_30d_obligations = 0.0;
+    let mut upcoming_30d_income = 0.0;
+
+    // 1. Active loans owed by me -> check upcoming installments in next 30 days
+    for loan in list_loans(conn)? {
+        if loan.status != "active" || loan.direction != "owed_by_me" {
+            continue;
+        }
+        let count = loan.installments_count.max(1);
+        let per_inst = loan.total_amount / (count as f64);
+        let remaining = (loan.total_amount - loan.paid_amount).max(0.0);
+        if remaining <= 0.01 {
+            continue;
+        }
+        if let Ok(start) = chrono::NaiveDate::parse_from_str(&loan.start_date, "%Y-%m-%d") {
+            for idx in 0..count {
+                let mut y = start.year();
+                let mut m = start.month() as i32 + (idx as i32) + 1;
+                while m > 12 {
+                    m -= 12;
+                    y += 1;
+                }
+                let day = start.day().min(28);
+                if let Some(inst_date) = chrono::NaiveDate::from_ymd_opt(y, m as u32, day) {
+                    let covered = loan.paid_amount + 0.01 >= per_inst * ((idx + 1) as f64);
+                    if !covered && inst_date >= today_date && inst_date <= end_date {
+                        let amt = per_inst.min(remaining);
+                        upcoming_30d_obligations += amt;
+                        items.push(UpcomingObligation {
+                            title: format!("قسط: {}", loan.person_or_entity),
+                            kind: "installment".to_string(),
+                            due_date: inst_date.format("%Y-%m-%d").to_string(),
+                            amount: amt,
+                            source_id: loan.id,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Active recurring transactions due in next 30 days
+    for rec in list_recurring(conn)? {
+        if !rec.active {
+            continue;
+        }
+        if rec.next_run_date.as_str() >= today && rec.next_run_date <= end_str {
+            if rec.tx_type == "expense" {
+                upcoming_30d_obligations += rec.amount;
+                items.push(UpcomingObligation {
+                    title: rec.description,
+                    kind: "recurring_expense".to_string(),
+                    due_date: rec.next_run_date,
+                    amount: rec.amount,
+                    source_id: rec.id,
+                });
+            } else if rec.tx_type == "income" {
+                upcoming_30d_income += rec.amount;
+                items.push(UpcomingObligation {
+                    title: rec.description,
+                    kind: "recurring_income".to_string(),
+                    due_date: rec.next_run_date,
+                    amount: rec.amount,
+                    source_id: rec.id,
+                });
+            }
+        }
+    }
+
+    items.sort_by(|a, b| a.due_date.cmp(&b.due_date));
+
+    Ok(CashFlowForecast {
+        total_balance,
+        upcoming_30d_obligations,
+        upcoming_30d_income,
+        safe_to_spend: total_balance + upcoming_30d_income - upcoming_30d_obligations,
+        items,
+    })
 }
 
 // --- Dashboard & Reports ---
@@ -1695,5 +1980,93 @@ mod tests {
         assert_eq!(list_loan_payments(&conn2, loan.id).unwrap().len(), 1);
         assert_eq!(list_budgets(&conn2, "2026-12").unwrap().len(), 1);
         assert_eq!(list_categories(&conn2).unwrap().len(), 15);
+    }
+
+    #[test]
+    fn test_v120_forecast_and_edits() {
+        let mut conn = init_in_memory().unwrap();
+        let wallets = list_wallets(&conn).unwrap();
+        let cash_id = wallets[0].id;
+
+        let tx = create_transaction(
+            &mut conn,
+            NewTransaction {
+                wallet_id: cash_id,
+                to_wallet_id: None,
+                category_id: Some(11),
+                tx_type: "income".into(),
+                amount: 10000.0,
+                description: "راتب".into(),
+                tx_date: "2026-12-01".into(),
+            },
+        )
+        .unwrap();
+
+        update_transaction(
+            &mut conn,
+            tx.id,
+            NewTransaction {
+                wallet_id: cash_id,
+                to_wallet_id: None,
+                category_id: Some(11),
+                tx_type: "income".into(),
+                amount: 12000.0,
+                description: "راتب محدث".into(),
+                tx_date: "2026-12-01".into(),
+            },
+        )
+        .unwrap();
+        assert!((list_wallets(&conn).unwrap()[0].balance - 12000.0).abs() < 1e-6);
+
+        let loan = create_loan(
+            &conn,
+            NewLoan {
+                person_or_entity: "قرض سيارة".into(),
+                direction: "owed_by_me".into(),
+                principal_amount: 6000.0,
+                interest_rate: 0.0,
+                installments_count: 3,
+                start_date: "2026-12-01".into(),
+                due_date: "2027-03-01".into(),
+                notes: "".into(),
+            },
+        )
+        .unwrap();
+
+        let forecast = get_cash_flow_forecast(&conn, "2026-12-21").unwrap();
+        assert!((forecast.upcoming_30d_obligations - 2000.0).abs() < 1e-6);
+        assert!((forecast.safe_to_spend - 10000.0).abs() < 1e-6);
+
+        // Pay loan then delete the auto-created transaction -> loan paid_amount reverts!
+        record_loan_payment(
+            &mut conn,
+            NewLoanPayment {
+                loan_id: loan.id,
+                wallet_id: cash_id,
+                amount: 2000.0,
+                payment_date: "2026-12-21".into(),
+                notes: "قسط 1".into(),
+            },
+        )
+        .unwrap();
+        let txs = list_transactions(&conn, None).unwrap();
+        let pay_tx = txs.iter().find(|t| t.description.contains("قرض سيارة")).unwrap();
+        delete_transaction(&mut conn, pay_tx.id).unwrap();
+        let loan_after = list_loans(&conn).unwrap().into_iter().find(|l| l.id == loan.id).unwrap();
+        assert!((loan_after.paid_amount - 0.0).abs() < 1e-6);
+
+        // Copy budgets
+        upsert_budget(
+            &conn,
+            UpsertBudget {
+                category_id: 1,
+                month: "2026-12".into(),
+                limit_amount: 1500.0,
+                alert_threshold: 80.0,
+            },
+        )
+        .unwrap();
+        let copied = copy_budgets_from_month(&conn, "2026-12", "2027-01").unwrap();
+        assert_eq!(copied.len(), 1);
     }
 }

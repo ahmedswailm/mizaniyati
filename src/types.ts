@@ -169,3 +169,19 @@ export interface NewRecurringTransaction {
   frequency: "weekly" | "monthly" | "yearly";
   next_run_date: string;
 }
+
+export interface UpcomingObligation {
+  title: string;
+  kind: "installment" | "recurring_expense" | "recurring_income";
+  due_date: string;
+  amount: number;
+  source_id: number;
+}
+
+export interface CashFlowForecast {
+  total_balance: number;
+  upcoming_30d_obligations: number;
+  upcoming_30d_income: number;
+  safe_to_spend: number;
+  items: UpcomingObligation[];
+}

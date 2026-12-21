@@ -1,9 +1,9 @@
 use masarifi_core as db;
 
 use db::{
-    AppSettings, AppState, BudgetStatus, Category, DashboardSummary, Loan, LoanPayment, NewLoan,
-    NewLoanPayment, NewRecurringTransaction, NewTransaction, NewWallet, RecurringTransaction,
-    Transaction, UpsertBudget, Wallet,
+    AppSettings, AppState, BudgetStatus, CashFlowForecast, Category, DashboardSummary, Loan,
+    LoanPayment, NewLoan, NewLoanPayment, NewRecurringTransaction, NewTransaction, NewWallet,
+    RecurringTransaction, Transaction, UpsertBudget, Wallet,
 };
 use std::sync::Mutex;
 use tauri::Manager;
@@ -196,6 +196,30 @@ fn import_backup_json(state: tauri::State<AppState>, json_str: String) -> Result
     db::import_backup_json(&mut conn, &json_str).map_err(map_err)
 }
 
+#[tauri::command]
+fn update_wallet(state: tauri::State<AppState>, id: i64, input: NewWallet) -> Result<Wallet, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::update_wallet(&conn, id, input).map_err(map_err)
+}
+
+#[tauri::command]
+fn update_transaction(state: tauri::State<AppState>, id: i64, input: NewTransaction) -> Result<Transaction, String> {
+    let mut conn = state.db.lock().map_err(map_err)?;
+    db::update_transaction(&mut conn, id, input).map_err(map_err)
+}
+
+#[tauri::command]
+fn copy_budgets_from_month(state: tauri::State<AppState>, from_month: String, to_month: String) -> Result<Vec<BudgetStatus>, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::copy_budgets_from_month(&conn, &from_month, &to_month).map_err(map_err)
+}
+
+#[tauri::command]
+fn get_cash_flow_forecast(state: tauri::State<AppState>, today: String) -> Result<CashFlowForecast, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::get_cash_flow_forecast(&conn, &today).map_err(map_err)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -217,10 +241,12 @@ pub fn run() {
             update_settings,
             list_wallets,
             create_wallet,
+            update_wallet,
             delete_wallet,
             list_categories,
             list_transactions,
             create_transaction,
+            update_transaction,
             delete_transaction,
             list_loans,
             create_loan,
@@ -230,7 +256,9 @@ pub fn run() {
             list_budgets,
             upsert_budget,
             delete_budget,
+            copy_budgets_from_month,
             get_dashboard_summary,
+            get_cash_flow_forecast,
             export_transactions_csv,
             has_pin,
             set_pin,

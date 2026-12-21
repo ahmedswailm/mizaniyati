@@ -11,6 +11,7 @@ import {
   Landmark,
   LayoutDashboard,
   Lock,
+  Pencil,
   PieChart,
   Plus,
   Receipt,
@@ -28,6 +29,7 @@ import { api } from "./api";
 import type {
   AppSettings,
   BudgetStatus,
+  CashFlowForecast,
   Category,
   DashboardSummary,
   Loan,
@@ -51,7 +53,7 @@ function localIsoDate(d = new Date()): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-const APP_VERSION = "1.1.1";
+const APP_VERSION = "1.2.0";
 
 function isNewerVersion(remoteTag: string, current: string): boolean {
   const clean = (v: string) =>
@@ -84,6 +86,7 @@ export default function App() {
   const [loans, setLoans] = useState<Loan[]>([]);
   const [budgets, setBudgets] = useState<BudgetStatus[]>([]);
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
+  const [forecast, setForecast] = useState<CashFlowForecast | null>(null);
 
   // PIN Lock
   const [pinEnabled, setPinEnabled] = useState(false);
@@ -102,8 +105,10 @@ export default function App() {
 
   // Modals & Updates
   const [showTxModal, setShowTxModal] = useState(false);
+  const [editTxTarget, setEditTxTarget] = useState<Transaction | null>(null);
   const [showRecurringModal, setShowRecurringModal] = useState(false);
   const [showWalletModal, setShowWalletModal] = useState(false);
+  const [editWalletTarget, setEditWalletTarget] = useState<Wallet | null>(null);
   const [showLoanModal, setShowLoanModal] = useState(false);
   const [payLoanTarget, setPayLoanTarget] = useState<Loan | null>(null);
   const [historyLoanTarget, setHistoryLoanTarget] = useState<Loan | null>(null);
@@ -141,7 +146,7 @@ export default function App() {
 
   const refreshAll = async () => {
     try {
-      const [st, ws, cats, txs, recs, lns, bgs, sum, hasP] = await Promise.all([
+      const [st, ws, cats, txs, recs, lns, bgs, sum, fc, hasP] = await Promise.all([
         api.getSettings(),
         api.listWallets(),
         api.listCategories(),
@@ -150,6 +155,7 @@ export default function App() {
         api.listLoans(),
         api.listBudgets(month),
         api.getDashboardSummary(month),
+        api.getCashFlowForecast(TODAY),
         api.hasPin(),
       ]);
       setSettings(st);
@@ -160,6 +166,7 @@ export default function App() {
       setLoans(lns);
       setBudgets(bgs);
       setSummary(sum);
+      setForecast(fc);
       setPinEnabled(hasP);
     } catch (err: any) {
       setStatusMsg(err?.message || String(err));
@@ -549,6 +556,72 @@ export default function App() {
               </div>
             </div>
 
+            {forecast && (
+              <div className="card" style={{ marginBottom: 20 }}>
+                <div className="card-header">
+                  <div className="card-title">
+                    <Calendar size={18} color="#10b981" />
+                    <span>توقع السيولة والالتزامات (الـ 30 يوم القادمة)</span>
+                  </div>
+                  <div style={{ display: "flex", gap: 16, fontSize: "0.86rem", flexWrap: "wrap" }}>
+                    <span>
+                      الالتزامات القادمة:{" "}
+                      <strong style={{ color: "var(--danger)" }}>
+                        {fmt(forecast.upcoming_30d_obligations)}
+                      </strong>
+                    </span>
+                    <span>
+                      المتاح الآمن للإنفاق:{" "}
+                      <strong
+                        style={{
+                          color:
+                            forecast.safe_to_spend >= 0 ? "var(--primary)" : "var(--danger)",
+                        }}
+                      >
+                        {fmt(forecast.safe_to_spend)}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+                {forecast.items.length === 0 ? (
+                  <div style={{ fontSize: "0.86rem", color: "var(--text-muted)" }}>
+                    لا توجد أقساط أو فواتير متكررة مستحقة خلال الـ 30 يوم القادمة.
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                    {forecast.items.slice(0, 6).map((item, i) => (
+                      <div
+                        key={i}
+                        style={{
+                          padding: "8px 12px",
+                          borderRadius: 10,
+                          background: "var(--bg-elevated)",
+                          border: "1px solid var(--border)",
+                          fontSize: "0.84rem",
+                        }}
+                      >
+                        <div style={{ fontWeight: 700 }}>{item.title}</div>
+                        <div style={{ color: "var(--text-muted)", fontSize: "0.78rem" }}>
+                          {item.due_date} •{" "}
+                          <span
+                            style={{
+                              color:
+                                item.kind === "recurring_income"
+                                  ? "var(--primary)"
+                                  : "var(--danger)",
+                              fontWeight: 700,
+                            }}
+                          >
+                            {fmt(item.amount)}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="grid-2">
               {/* Monthly Trend Chart */}
               <div className="card">
@@ -661,6 +734,7 @@ export default function App() {
               <TransactionTable
                 txs={transactions.slice(0, 5)}
                 fmt={fmt}
+                onEdit={(t) => setEditTxTarget(t)}
                 onDelete={async (id) => {
                   if (!window.confirm("هل أنت متأكد من حذف هذه المعاملة؟ سيتم عكس أثرها على رصيد المحفظة.")) return;
                   await api.deleteTransaction(id);
@@ -703,6 +777,7 @@ export default function App() {
             <TransactionTable
               txs={filteredTxs}
               fmt={fmt}
+              onEdit={(t) => setEditTxTarget(t)}
               onDelete={async (id) => {
                 if (!window.confirm("هل أنت متأكد من حذف هذه المعاملة؟ سيتم عكس أثرها على رصيد المحفظة.")) return;
                 await api.deleteTransaction(id);
@@ -1069,20 +1144,29 @@ export default function App() {
                       )}
                       <span>{w.name}</span>
                     </div>
-                    <button
-                      className="btn-danger-ghost"
-                      onClick={async () => {
-                        if (!window.confirm(`هل أنت متأكد من حذف محفظة "${w.name}"؟`)) return;
-                        try {
-                          await api.deleteWallet(w.id);
-                          refreshAll();
-                        } catch (err: any) {
-                          window.alert(err?.message || String(err));
-                        }
-                      }}
-                    >
-                      <Trash2 size={16} />
-                    </button>
+                    <div style={{ display: "flex", gap: 4 }}>
+                      <button
+                        className="btn-danger-ghost"
+                        title="تعديل"
+                        onClick={() => setEditWalletTarget(w)}
+                      >
+                        <Pencil size={15} />
+                      </button>
+                      <button
+                        className="btn-danger-ghost"
+                        onClick={async () => {
+                          if (!window.confirm(`هل أنت متأكد من حذف محفظة "${w.name}"؟`)) return;
+                          try {
+                            await api.deleteWallet(w.id);
+                            refreshAll();
+                          } catch (err: any) {
+                            window.alert(err?.message || String(err));
+                          }
+                        }}
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    </div>
                   </div>
                   <div style={{ fontSize: "1.6rem", fontWeight: 800, marginBottom: 6 }}>
                     {fmt(w.balance)}
@@ -1105,7 +1189,19 @@ export default function App() {
         {/* BUDGETS */}
         {page === "budgets" && (
           <>
-            <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 16 }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginBottom: 16 }}>
+              <button
+                className="btn"
+                onClick={async () => {
+                  const [y, m] = month.split("-").map(Number);
+                  const prevDate = new Date(y, m - 2, 1);
+                  const prevMonth = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, "0")}`;
+                  await api.copyBudgetsFromMonth(prevMonth, month);
+                  refreshAll();
+                }}
+              >
+                نسخ من الشهر السابق
+              </button>
               <button
                 className="btn btn-primary"
                 onClick={() => setShowBudgetModal(true)}
@@ -1454,25 +1550,43 @@ export default function App() {
       </main>
 
       {/* MODALS */}
-      {showTxModal && (
+      {(showTxModal || editTxTarget) && (
         <AddTransactionModal
           wallets={wallets}
           categories={categories}
-          onClose={() => setShowTxModal(false)}
-          onSave={async (data) => {
-            await api.createTransaction(data);
+          initial={editTxTarget || undefined}
+          onClose={() => {
             setShowTxModal(false);
+            setEditTxTarget(null);
+          }}
+          onSave={async (data) => {
+            if (editTxTarget) {
+              await api.updateTransaction(editTxTarget.id, data);
+              setEditTxTarget(null);
+            } else {
+              await api.createTransaction(data);
+              setShowTxModal(false);
+            }
             refreshAll();
           }}
         />
       )}
 
-      {showWalletModal && (
+      {(showWalletModal || editWalletTarget) && (
         <AddWalletModal
-          onClose={() => setShowWalletModal(false)}
-          onSave={async (data) => {
-            await api.createWallet(data);
+          initial={editWalletTarget || undefined}
+          onClose={() => {
             setShowWalletModal(false);
+            setEditWalletTarget(null);
+          }}
+          onSave={async (data) => {
+            if (editWalletTarget) {
+              await api.updateWallet(editWalletTarget.id, data);
+              setEditWalletTarget(null);
+            } else {
+              await api.createWallet(data);
+              setShowWalletModal(false);
+            }
             refreshAll();
           }}
         />
@@ -1798,10 +1912,12 @@ function LoanScheduleModal({
 function TransactionTable({
   txs,
   fmt,
+  onEdit,
   onDelete,
 }: {
   txs: Transaction[];
   fmt: (n: number) => string;
+  onEdit: (tx: Transaction) => void;
   onDelete: (id: number) => void;
 }) {
   if (txs.length === 0) {
@@ -1862,8 +1978,11 @@ function TransactionTable({
                 {t.tx_type === "income" ? "+" : t.tx_type === "expense" ? "-" : ""}
                 {fmt(t.amount)}
               </td>
-              <td>
-                <button className="btn-danger-ghost" onClick={() => onDelete(t.id)}>
+              <td style={{ display: "flex", gap: 4 }}>
+                <button className="btn-danger-ghost" title="تعديل" onClick={() => onEdit(t)}>
+                  <Pencil size={15} />
+                </button>
+                <button className="btn-danger-ghost" title="حذف" onClick={() => onDelete(t.id)}>
                   <Trash2 size={15} />
                 </button>
               </td>
@@ -1878,24 +1997,33 @@ function TransactionTable({
 function AddTransactionModal({
   wallets,
   categories,
+  initial,
   onClose,
   onSave,
 }: {
   wallets: Wallet[];
   categories: Category[];
+  initial?: Transaction;
   onClose: () => void;
   onSave: (data: any) => void;
 }) {
-  const [txType, setTxType] = useState<"expense" | "income" | "transfer">("expense");
-  const [walletId, setWalletId] = useState<number>(wallets[0]?.id || 1);
-  const [toWalletId, setToWalletId] = useState<number>(wallets[1]?.id || wallets[0]?.id || 1);
+  const [txType, setTxType] = useState<"expense" | "income" | "transfer">(
+    initial?.tx_type || "expense"
+  );
+  const [walletId, setWalletId] = useState<number>(initial?.wallet_id || wallets[0]?.id || 1);
+  const [toWalletId, setToWalletId] = useState<number>(
+    initial?.to_wallet_id || wallets[1]?.id || wallets[0]?.id || 1
+  );
   const filteredCats = categories.filter((c) => c.kind === txType);
-  const [categoryId, setCategoryId] = useState<number>(filteredCats[0]?.id || 1);
-  const [amount, setAmount] = useState("");
-  const [description, setDescription] = useState("");
-  const [txDate, setTxDate] = useState(TODAY);
+  const [categoryId, setCategoryId] = useState<number>(
+    initial?.category_id || filteredCats[0]?.id || 1
+  );
+  const [amount, setAmount] = useState(initial ? String(initial.amount) : "");
+  const [description, setDescription] = useState(initial?.description || "");
+  const [txDate, setTxDate] = useState(initial?.tx_date || TODAY);
 
   useEffect(() => {
+    if (initial && initial.tx_type === txType && initial.category_id) return;
     const first = categories.find((c) => c.kind === txType);
     if (first) setCategoryId(first.id);
   }, [txType, categories]);
@@ -1904,7 +2032,7 @@ function AddTransactionModal({
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h3>إضافة معاملة جديدة</h3>
+          <h3>{initial ? "تعديل المعاملة" : "إضافة معاملة جديدة"}</h3>
           <button className="btn-danger-ghost" onClick={onClose}>
             <X size={18} />
           </button>
@@ -2046,22 +2174,26 @@ function AddTransactionModal({
 }
 
 function AddWalletModal({
+  initial,
   onClose,
   onSave,
 }: {
+  initial?: Wallet;
   onClose: () => void;
   onSave: (data: any) => void;
 }) {
-  const [name, setName] = useState("");
-  const [walletType, setWalletType] = useState<"cash" | "bank" | "ewallet" | "card">("cash");
-  const [balance, setBalance] = useState("0");
-  const [color, setColor] = useState("#10b981");
+  const [name, setName] = useState(initial?.name || "");
+  const [walletType, setWalletType] = useState<"cash" | "bank" | "ewallet" | "card">(
+    initial?.wallet_type || "cash"
+  );
+  const [balance, setBalance] = useState(initial ? String(initial.balance) : "0");
+  const [color, setColor] = useState(initial?.color || "#10b981");
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h3>إضافة محفظة / حساب جديد</h3>
+          <h3>{initial ? "تعديل المحفظة / الحساب" : "إضافة محفظة / حساب جديد"}</h3>
           <button className="btn-danger-ghost" onClick={onClose}>
             <X size={18} />
           </button>

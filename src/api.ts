@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
   BudgetStatus,
+  CashFlowForecast,
   Category,
   DashboardSummary,
   Loan,
@@ -662,5 +663,105 @@ export const api = {
         JSON.stringify(parsed.recurring_transactions)
       );
     }
+  },
+  async updateWallet(id: number, input: NewWallet): Promise<Wallet> {
+    if (isTauri()) return invoke("update_wallet", { id, input });
+    const s = getInitialDemoStore();
+    const w = s.wallets.find((x) => x.id === id);
+    if (!w) throw new Error("المحفظة غير موجودة");
+    w.name = input.name;
+    w.wallet_type = input.wallet_type;
+    w.balance = input.balance;
+    w.color = input.color;
+    saveDemoStore(s);
+    return w;
+  },
+  async updateTransaction(id: number, input: NewTransaction): Promise<Transaction> {
+    if (isTauri()) return invoke("update_transaction", { id, input });
+    await this.deleteTransaction(id);
+    return this.createTransaction(input);
+  },
+  async copyBudgetsFromMonth(fromMonth: string, toMonth: string): Promise<BudgetStatus[]> {
+    if (isTauri()) return invoke("copy_budgets_from_month", { fromMonth, toMonth });
+    const s = getInitialDemoStore();
+    const prev = s.budgets.filter((b) => b.month === fromMonth);
+    for (const b of prev) {
+      if (!s.budgets.some((x) => x.month === toMonth && x.category_id === b.category_id)) {
+        s.budgets.push({ ...b, id: ++s.nextId, month: toMonth });
+      }
+    }
+    saveDemoStore(s);
+    return computeDemoBudgets(s, toMonth);
+  },
+  async getCashFlowForecast(today: string): Promise<CashFlowForecast> {
+    if (isTauri()) return invoke("get_cash_flow_forecast", { today });
+    const s = getInitialDemoStore();
+    const total_balance = s.wallets.reduce((a, w) => a + w.balance, 0);
+    const startMs = new Date(today + "T00:00:00").getTime();
+    const endMs = startMs + 30 * 86400000;
+    const items: CashFlowForecast["items"] = [];
+    let upcoming_30d_obligations = 0;
+    let upcoming_30d_income = 0;
+
+    for (const loan of s.loans) {
+      if (loan.status !== "active" || loan.direction !== "owed_by_me") continue;
+      const count = Math.max(1, loan.installments_count);
+      const perInst = loan.total_amount / count;
+      const remaining = Math.max(0, loan.total_amount - loan.paid_amount);
+      if (remaining <= 0.01) continue;
+      for (let idx = 0; idx < count; idx++) {
+        const d = new Date(loan.start_date + "T00:00:00");
+        d.setMonth(d.getMonth() + idx + 1);
+        const ms = d.getTime();
+        const covered = loan.paid_amount + 0.01 >= perInst * (idx + 1);
+        if (!covered && ms >= startMs && ms <= endMs) {
+          const amt = Math.min(perInst, remaining);
+          upcoming_30d_obligations += amt;
+          items.push({
+            title: `قسط: ${loan.person_or_entity}`,
+            kind: "installment",
+            due_date: d.toISOString().slice(0, 10),
+            amount: amt,
+            source_id: loan.id,
+          });
+        }
+      }
+    }
+
+    const recs = await this.listRecurring();
+    for (const r of recs) {
+      if (!r.active) continue;
+      const ms = new Date(r.next_run_date + "T00:00:00").getTime();
+      if (ms >= startMs && ms <= endMs) {
+        if (r.tx_type === "expense") {
+          upcoming_30d_obligations += r.amount;
+          items.push({
+            title: r.description,
+            kind: "recurring_expense",
+            due_date: r.next_run_date,
+            amount: r.amount,
+            source_id: r.id,
+          });
+        } else {
+          upcoming_30d_income += r.amount;
+          items.push({
+            title: r.description,
+            kind: "recurring_income",
+            due_date: r.next_run_date,
+            amount: r.amount,
+            source_id: r.id,
+          });
+        }
+      }
+    }
+
+    items.sort((a, b) => (a.due_date < b.due_date ? -1 : 1));
+    return {
+      total_balance,
+      upcoming_30d_obligations,
+      upcoming_30d_income,
+      safe_to_spend: total_balance + upcoming_30d_income - upcoming_30d_obligations,
+      items,
+    };
   },
 };
