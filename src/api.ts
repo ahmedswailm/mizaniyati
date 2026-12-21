@@ -1,0 +1,460 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  AppSettings,
+  BudgetStatus,
+  Category,
+  DashboardSummary,
+  Loan,
+  LoanPayment,
+  NewLoan,
+  NewLoanPayment,
+  NewTransaction,
+  NewWallet,
+  Transaction,
+  UpsertBudget,
+  Wallet,
+} from "./types";
+
+const isTauri = () =>
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+// --- Browser Preview Fallback (mirrors Rust SQLite logic using localStorage) ---
+const STORAGE_KEY = "masarifi_demo_v1";
+
+interface DemoStore {
+  settings: AppSettings;
+  wallets: Wallet[];
+  categories: Category[];
+  transactions: Transaction[];
+  loans: Loan[];
+  loan_payments: LoanPayment[];
+  budgets: { id: number; category_id: number; month: string; limit_amount: number; alert_threshold: number }[];
+  nextId: number;
+}
+
+function getInitialDemoStore(): DemoStore {
+  const saved = localStorage.getItem(STORAGE_KEY);
+  if (saved) {
+    try {
+      return JSON.parse(saved);
+    } catch {
+      // ignore
+    }
+  }
+  const categories: Category[] = [
+    { id: 1, name: "طعام ومشروبات", kind: "expense", icon: "utensils", color: "#f97316" },
+    { id: 2, name: "مواصلات وبنزين", kind: "expense", icon: "car", color: "#3b82f6" },
+    { id: 3, name: "سكن وإيجار", kind: "expense", icon: "home", color: "#8b5cf6" },
+    { id: 4, name: "فواتير وكهرباء", kind: "expense", icon: "zap", color: "#eab308" },
+    { id: 5, name: "صحة وعلاج", kind: "expense", icon: "heart", color: "#ef4444" },
+    { id: 6, name: "تسوق وملابس", kind: "expense", icon: "shopping-bag", color: "#ec4899" },
+    { id: 7, name: "أقساط وسداد ديون", kind: "expense", icon: "landmark", color: "#64748b" },
+    { id: 8, name: "الراتب الشهري", kind: "income", icon: "briefcase", color: "#10b981" },
+    { id: 9, name: "عمل حر / إضافي", kind: "income", icon: "laptop", color: "#22c55e" },
+    { id: 10, name: "تحصيل دين", kind: "income", icon: "coins", color: "#84cc16" },
+  ];
+  const wallets: Wallet[] = [
+    { id: 1, name: "المحفظة النقدية (كاش)", wallet_type: "cash", balance: 4250, color: "#10b981", created_at: "2026-12-01" },
+    { id: 2, name: "الحساب البنكي (CIB)", wallet_type: "bank", balance: 28500, color: "#3b82f6", created_at: "2026-12-01" },
+    { id: 3, name: "فودافون كاش", wallet_type: "ewallet", balance: 3150, color: "#ef4444", created_at: "2026-12-01" },
+  ];
+  const transactions: Transaction[] = [
+    { id: 1, wallet_id: 2, wallet_name: "الحساب البنكي (CIB)", to_wallet_id: null, to_wallet_name: null, category_id: 8, category_name: "الراتب الشهري", category_color: "#10b981", tx_type: "income", amount: 22000, description: "راتب شهر ديسمبر", tx_date: "2026-12-01", created_at: "2026-12-01" },
+    { id: 2, wallet_id: 1, wallet_name: "المحفظة النقدية (كاش)", to_wallet_id: null, to_wallet_name: null, category_id: 9, category_name: "عمل حر / إضافي", category_color: "#22c55e", tx_type: "income", amount: 4500, description: "مشروع تصميم واجهة", tx_date: "2026-12-08", created_at: "2026-12-08" },
+    { id: 3, wallet_id: 2, wallet_name: "الحساب البنكي (CIB)", to_wallet_id: null, to_wallet_name: null, category_id: 3, category_name: "سكن وإيجار", category_color: "#8b5cf6", tx_type: "expense", amount: 5500, description: "إيجار الشقة", tx_date: "2026-12-02", created_at: "2026-12-02" },
+    { id: 4, wallet_id: 1, wallet_name: "المحفظة النقدية (كاش)", to_wallet_id: null, to_wallet_name: null, category_id: 1, category_name: "طعام ومشروبات", category_color: "#f97316", tx_type: "expense", amount: 2850, description: "سوبر ماركت ومستلزمات البيت", tx_date: "2026-12-06", created_at: "2026-12-06" },
+    { id: 5, wallet_id: 3, wallet_name: "فودافون كاش", to_wallet_id: null, to_wallet_name: null, category_id: 4, category_name: "فواتير وكهرباء", category_color: "#eab308", tx_type: "expense", amount: 950, description: "فاتورة الإنترنت والكهرباء", tx_date: "2026-12-10", created_at: "2026-12-10" },
+    { id: 6, wallet_id: 1, wallet_name: "المحفظة النقدية (كاش)", to_wallet_id: null, to_wallet_name: null, category_id: 2, category_name: "مواصلات وبنزين", category_color: "#3b82f6", tx_type: "expense", amount: 1100, description: "تفويل بنزين وأوبر", tx_date: "2026-12-14", created_at: "2026-12-14" },
+    { id: 7, wallet_id: 2, wallet_name: "الحساب البنكي (CIB)", to_wallet_id: null, to_wallet_name: null, category_id: 6, category_name: "تسوق وملابس", category_color: "#ec4899", tx_type: "expense", amount: 1800, description: "ملابس شتوية", tx_date: "2026-12-16", created_at: "2026-12-16" },
+    { id: 8, wallet_id: 2, wallet_name: "الحساب البنكي (CIB)", to_wallet_id: null, to_wallet_name: null, category_id: 7, category_name: "أقساط وسداد ديون", category_color: "#64748b", tx_type: "expense", amount: 2500, description: "قسط قرض السيارة", tx_date: "2026-12-18", created_at: "2026-12-18" },
+  ];
+  const loans: Loan[] = [
+    {
+      id: 1,
+      person_or_entity: "بنك مصر - قرض شخصي",
+      direction: "owed_by_me",
+      principal_amount: 30000,
+      interest_rate: 12,
+      total_amount: 33600,
+      paid_amount: 14000,
+      installments_count: 12,
+      start_date: "2026-06-01",
+      due_date: "2027-06-01",
+      status: "active",
+      notes: "قسط شهري 2,800 ج.م يوم 1 من كل شهر",
+      created_at: "2026-06-01",
+    },
+    {
+      id: 2,
+      person_or_entity: "تقسيط لابتوب - بي تك",
+      direction: "owed_by_me",
+      principal_amount: 18000,
+      interest_rate: 0,
+      total_amount: 18000,
+      paid_amount: 9000,
+      installments_count: 6,
+      start_date: "2026-09-01",
+      due_date: "2027-03-01",
+      status: "active",
+      notes: "بدون فوائد - 3,000 شهرياً",
+      created_at: "2026-09-01",
+    },
+    {
+      id: 3,
+      person_or_entity: "محمود علي (سلفة)",
+      direction: "owed_to_me",
+      principal_amount: 6000,
+      interest_rate: 0,
+      total_amount: 6000,
+      paid_amount: 2000,
+      installments_count: 3,
+      start_date: "2026-10-15",
+      due_date: "2027-01-15",
+      status: "active",
+      notes: "دفعة متبقية 4,000 ج.م",
+      created_at: "2026-10-15",
+    },
+  ];
+  const loan_payments: LoanPayment[] = [
+    { id: 1, loan_id: 1, wallet_id: 2, wallet_name: "الحساب البنكي (CIB)", amount: 2800, payment_date: "2026-12-01", notes: "القسط الخامس", created_at: "2026-12-01" },
+    { id: 2, loan_id: 3, wallet_id: 1, wallet_name: "المحفظة النقدية (كاش)", amount: 2000, payment_date: "2026-11-20", notes: "الدفعة الأولى", created_at: "2026-11-20" },
+  ];
+  const budgets = [
+    { id: 1, category_id: 1, month: "2026-12", limit_amount: 3200, alert_threshold: 80 },
+    { id: 2, category_id: 2, month: "2026-12", limit_amount: 1000, alert_threshold: 80 },
+    { id: 3, category_id: 6, month: "2026-12", limit_amount: 2500, alert_threshold: 80 },
+  ];
+  const store: DemoStore = {
+    settings: { currency: "ج.م", user_name: "أحمد" },
+    wallets,
+    categories,
+    transactions,
+    loans,
+    loan_payments,
+    budgets,
+    nextId: 100,
+  };
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+  return store;
+}
+
+function saveDemoStore(store: DemoStore) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+}
+
+function computeDemoBudgets(store: DemoStore, month: string): BudgetStatus[] {
+  return store.budgets
+    .filter((b) => b.month === month)
+    .map((b) => {
+      const cat = store.categories.find((c) => c.id === b.category_id);
+      const spent = store.transactions
+        .filter(
+          (t) =>
+            t.tx_type === "expense" &&
+            t.category_id === b.category_id &&
+            t.tx_date.startsWith(month)
+        )
+        .reduce((acc, t) => acc + t.amount, 0);
+      const pct = b.limit_amount > 0 ? (spent / b.limit_amount) * 100 : 0;
+      const alert_state: "ok" | "warning" | "exceeded" =
+        pct >= 100 ? "exceeded" : pct >= b.alert_threshold ? "warning" : "ok";
+      return {
+        id: b.id,
+        category_id: b.category_id,
+        category_name: cat?.name || "غير مصنف",
+        category_color: cat?.color || "#64748b",
+        month: b.month,
+        limit_amount: b.limit_amount,
+        spent_amount: spent,
+        alert_threshold: b.alert_threshold,
+        percentage: pct,
+        alert_state,
+      };
+    });
+}
+
+// --- Unified API ---
+export const api = {
+  async getSettings(): Promise<AppSettings> {
+    if (isTauri()) return invoke("get_settings");
+    return getInitialDemoStore().settings;
+  },
+  async updateSettings(settings: AppSettings): Promise<AppSettings> {
+    if (isTauri()) return invoke("update_settings", { settings });
+    const s = getInitialDemoStore();
+    s.settings = settings;
+    saveDemoStore(s);
+    return settings;
+  },
+  async listWallets(): Promise<Wallet[]> {
+    if (isTauri()) return invoke("list_wallets");
+    return getInitialDemoStore().wallets;
+  },
+  async createWallet(input: NewWallet): Promise<Wallet> {
+    if (isTauri()) return invoke("create_wallet", { input });
+    const s = getInitialDemoStore();
+    const w: Wallet = {
+      id: ++s.nextId,
+      ...input,
+      created_at: new Date().toISOString().slice(0, 10),
+    };
+    s.wallets.push(w);
+    saveDemoStore(s);
+    return w;
+  },
+  async deleteWallet(id: number): Promise<void> {
+    if (isTauri()) return invoke("delete_wallet", { id });
+    const s = getInitialDemoStore();
+    s.wallets = s.wallets.filter((w) => w.id !== id);
+    saveDemoStore(s);
+  },
+  async listCategories(): Promise<Category[]> {
+    if (isTauri()) return invoke("list_categories");
+    return getInitialDemoStore().categories;
+  },
+  async listTransactions(month?: string): Promise<Transaction[]> {
+    if (isTauri()) return invoke("list_transactions", { month: month || null });
+    const s = getInitialDemoStore();
+    return s.transactions
+      .filter((t) => !month || t.tx_date.startsWith(month))
+      .sort((a, b) => (a.tx_date < b.tx_date ? 1 : -1));
+  },
+  async createTransaction(input: NewTransaction): Promise<Transaction> {
+    if (isTauri()) return invoke("create_transaction", { input });
+    const s = getInitialDemoStore();
+    const w1 = s.wallets.find((w) => w.id === input.wallet_id);
+    const w2 = input.to_wallet_id
+      ? s.wallets.find((w) => w.id === input.to_wallet_id)
+      : undefined;
+    const cat = input.category_id
+      ? s.categories.find((c) => c.id === input.category_id)
+      : undefined;
+    if (w1) {
+      if (input.tx_type === "expense") w1.balance -= input.amount;
+      else if (input.tx_type === "income") w1.balance += input.amount;
+      else if (input.tx_type === "transfer" && w2) {
+        w1.balance -= input.amount;
+        w2.balance += input.amount;
+      }
+    }
+    const tx: Transaction = {
+      id: ++s.nextId,
+      wallet_id: input.wallet_id,
+      wallet_name: w1?.name || "",
+      to_wallet_id: input.to_wallet_id,
+      to_wallet_name: w2?.name || null,
+      category_id: input.category_id,
+      category_name:
+        cat?.name || (input.tx_type === "transfer" ? "تحويل بين المحافظ" : "غير مصنف"),
+      category_color: cat?.color || "#64748b",
+      tx_type: input.tx_type,
+      amount: input.amount,
+      description: input.description,
+      tx_date: input.tx_date,
+      created_at: new Date().toISOString().slice(0, 10),
+    };
+    s.transactions.unshift(tx);
+    saveDemoStore(s);
+    return tx;
+  },
+  async deleteTransaction(id: number): Promise<void> {
+    if (isTauri()) return invoke("delete_transaction", { id });
+    const s = getInitialDemoStore();
+    const tx = s.transactions.find((t) => t.id === id);
+    if (tx) {
+      const w1 = s.wallets.find((w) => w.id === tx.wallet_id);
+      const w2 = tx.to_wallet_id
+        ? s.wallets.find((w) => w.id === tx.to_wallet_id)
+        : undefined;
+      if (w1) {
+        if (tx.tx_type === "expense") w1.balance += tx.amount;
+        else if (tx.tx_type === "income") w1.balance -= tx.amount;
+        else if (tx.tx_type === "transfer" && w2) {
+          w1.balance += tx.amount;
+          w2.balance -= tx.amount;
+        }
+      }
+      s.transactions = s.transactions.filter((t) => t.id !== id);
+      saveDemoStore(s);
+    }
+  },
+  async listLoans(): Promise<Loan[]> {
+    if (isTauri()) return invoke("list_loans");
+    return getInitialDemoStore().loans;
+  },
+  async createLoan(input: NewLoan): Promise<Loan> {
+    if (isTauri()) return invoke("create_loan", { input });
+    const s = getInitialDemoStore();
+    const total = input.principal_amount * (1 + input.interest_rate / 100);
+    const loan: Loan = {
+      id: ++s.nextId,
+      ...input,
+      total_amount: total,
+      paid_amount: 0,
+      status: "active",
+      created_at: new Date().toISOString().slice(0, 10),
+    };
+    s.loans.unshift(loan);
+    saveDemoStore(s);
+    return loan;
+  },
+  async deleteLoan(id: number): Promise<void> {
+    if (isTauri()) return invoke("delete_loan", { id });
+    const s = getInitialDemoStore();
+    s.loans = s.loans.filter((l) => l.id !== id);
+    saveDemoStore(s);
+  },
+  async listLoanPayments(loanId: number): Promise<LoanPayment[]> {
+    if (isTauri()) return invoke("list_loan_payments", { loanId });
+    return getInitialDemoStore().loan_payments.filter((p) => p.loan_id === loanId);
+  },
+  async recordLoanPayment(input: NewLoanPayment): Promise<Loan> {
+    if (isTauri()) return invoke("record_loan_payment", { input });
+    const s = getInitialDemoStore();
+    const loan = s.loans.find((l) => l.id === input.loan_id);
+    const wallet = s.wallets.find((w) => w.id === input.wallet_id);
+    if (!loan || !wallet) throw new Error("لم يتم العثور على القرض أو المحفظة");
+    loan.paid_amount += input.amount;
+    if (loan.paid_amount + 0.001 >= loan.total_amount) {
+      loan.status = "paid";
+    }
+    if (loan.direction === "owed_by_me") {
+      wallet.balance -= input.amount;
+    } else {
+      wallet.balance += input.amount;
+    }
+    s.loan_payments.unshift({
+      id: ++s.nextId,
+      loan_id: loan.id,
+      wallet_id: wallet.id,
+      wallet_name: wallet.name,
+      amount: input.amount,
+      payment_date: input.payment_date,
+      notes: input.notes,
+      created_at: new Date().toISOString().slice(0, 10),
+    });
+    const cat = s.categories.find((c) =>
+      c.name === (loan.direction === "owed_by_me" ? "أقساط وسداد ديون" : "تحصيل دين")
+    );
+    s.transactions.unshift({
+      id: ++s.nextId,
+      wallet_id: wallet.id,
+      wallet_name: wallet.name,
+      to_wallet_id: null,
+      to_wallet_name: null,
+      category_id: cat?.id || null,
+      category_name: cat?.name || "أقساط",
+      category_color: cat?.color || "#64748b",
+      tx_type: loan.direction === "owed_by_me" ? "expense" : "income",
+      amount: input.amount,
+      description:
+        loan.direction === "owed_by_me"
+          ? `سداد قسط/دين: ${loan.person_or_entity}`
+          : `تحصيل دين من: ${loan.person_or_entity}`,
+      tx_date: input.payment_date,
+      created_at: new Date().toISOString().slice(0, 10),
+    });
+    saveDemoStore(s);
+    return loan;
+  },
+  async listBudgets(month: string): Promise<BudgetStatus[]> {
+    if (isTauri()) return invoke("list_budgets", { month });
+    return computeDemoBudgets(getInitialDemoStore(), month);
+  },
+  async upsertBudget(input: UpsertBudget): Promise<BudgetStatus[]> {
+    if (isTauri()) return invoke("upsert_budget", { input });
+    const s = getInitialDemoStore();
+    const existing = s.budgets.find(
+      (b) => b.category_id === input.category_id && b.month === input.month
+    );
+    if (existing) {
+      existing.limit_amount = input.limit_amount;
+      existing.alert_threshold = input.alert_threshold;
+    } else {
+      s.budgets.push({ id: ++s.nextId, ...input });
+    }
+    saveDemoStore(s);
+    return computeDemoBudgets(s, input.month);
+  },
+  async deleteBudget(id: number): Promise<void> {
+    if (isTauri()) return invoke("delete_budget", { id });
+    const s = getInitialDemoStore();
+    s.budgets = s.budgets.filter((b) => b.id !== id);
+    saveDemoStore(s);
+  },
+  async getDashboardSummary(month: string): Promise<DashboardSummary> {
+    if (isTauri()) return invoke("get_dashboard_summary", { month });
+    const s = getInitialDemoStore();
+    const total_balance = s.wallets.reduce((a, w) => a + w.balance, 0);
+    const monthTxs = s.transactions.filter((t) => t.tx_date.startsWith(month));
+    const monthly_income = monthTxs
+      .filter((t) => t.tx_type === "income")
+      .reduce((a, t) => a + t.amount, 0);
+    const monthly_expense = monthTxs
+      .filter((t) => t.tx_type === "expense")
+      .reduce((a, t) => a + t.amount, 0);
+    const total_owed_by_me = s.loans
+      .filter((l) => l.direction === "owed_by_me" && l.status === "active")
+      .reduce((a, l) => a + Math.max(0, l.total_amount - l.paid_amount), 0);
+    const total_owed_to_me = s.loans
+      .filter((l) => l.direction === "owed_to_me" && l.status === "active")
+      .reduce((a, l) => a + Math.max(0, l.total_amount - l.paid_amount), 0);
+
+    const catMap = new Map<number, { name: string; color: string; total: number }>();
+    for (const t of monthTxs) {
+      if (t.tx_type === "expense" && t.category_id) {
+        const cur = catMap.get(t.category_id) || {
+          name: t.category_name,
+          color: t.category_color,
+          total: 0,
+        };
+        cur.total += t.amount;
+        catMap.set(t.category_id, cur);
+      }
+    }
+    const category_breakdown = Array.from(catMap.entries())
+      .map(([category_id, v]) => ({
+        category_id,
+        category_name: v.name,
+        color: v.color,
+        total: v.total,
+      }))
+      .sort((a, b) => b.total - a.total);
+
+    const monthly_trend: { month: string; income: number; expense: number }[] = [
+      { month: "2026-08", income: 19500, expense: 14200 },
+      { month: "2026-09", income: 21000, expense: 15800 },
+      { month: "2026-10", income: 20500, expense: 13900 },
+      { month: "2026-11", income: 23000, expense: 16400 },
+      { month: month, income: monthly_income, expense: monthly_expense },
+    ];
+
+    const budget_alerts = computeDemoBudgets(s, month).filter(
+      (b) => b.alert_state !== "ok"
+    );
+
+    return {
+      total_balance,
+      monthly_income,
+      monthly_expense,
+      monthly_savings: monthly_income - monthly_expense,
+      total_owed_by_me,
+      total_owed_to_me,
+      net_worth: total_balance + total_owed_to_me - total_owed_by_me,
+      category_breakdown,
+      monthly_trend,
+      budget_alerts,
+    };
+  },
+  async exportTransactionsCsv(month?: string): Promise<string> {
+    if (isTauri()) return invoke("export_transactions_csv", { month: month || null });
+    const txs = await this.listTransactions(month);
+    let csv = "\uFEFFالتاريخ,النوع,المحفظة,التصنيف,المبلغ,الوصف\n";
+    for (const t of txs) {
+      const typeAr =
+        t.tx_type === "income" ? "دخل" : t.tx_type === "expense" ? "مصروف" : "تحويل";
+      csv += `${t.tx_date},${typeAr},${t.wallet_name},${t.category_name},${t.amount.toFixed(2)},"${t.description.replace(/"/g, '""')}"\n`;
+    }
+    return csv;
+  },
+};

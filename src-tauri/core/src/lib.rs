@@ -1,0 +1,1104 @@
+use chrono::Local;
+use rusqlite::{params, Connection, Result as SqlResult};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::Mutex;
+
+pub struct AppState {
+    pub db: Mutex<Connection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Wallet {
+    pub id: i64,
+    pub name: String,
+    pub wallet_type: String, // "cash" | "bank" | "ewallet" | "card"
+    pub balance: f64,
+    pub color: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewWallet {
+    pub name: String,
+    pub wallet_type: String,
+    pub balance: f64,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Category {
+    pub id: i64,
+    pub name: String,
+    pub kind: String, // "expense" | "income"
+    pub icon: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Transaction {
+    pub id: i64,
+    pub wallet_id: i64,
+    pub wallet_name: String,
+    pub to_wallet_id: Option<i64>,
+    pub to_wallet_name: Option<String>,
+    pub category_id: Option<i64>,
+    pub category_name: String,
+    pub category_color: String,
+    pub tx_type: String, // "expense" | "income" | "transfer"
+    pub amount: f64,
+    pub description: String,
+    pub tx_date: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewTransaction {
+    pub wallet_id: i64,
+    pub to_wallet_id: Option<i64>,
+    pub category_id: Option<i64>,
+    pub tx_type: String,
+    pub amount: f64,
+    pub description: String,
+    pub tx_date: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Loan {
+    pub id: i64,
+    pub person_or_entity: String,
+    pub direction: String, // "owed_by_me" | "owed_to_me"
+    pub principal_amount: f64,
+    pub interest_rate: f64,
+    pub total_amount: f64,
+    pub paid_amount: f64,
+    pub installments_count: i64,
+    pub start_date: String,
+    pub due_date: String,
+    pub status: String, // "active" | "paid"
+    pub notes: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewLoan {
+    pub person_or_entity: String,
+    pub direction: String,
+    pub principal_amount: f64,
+    pub interest_rate: f64,
+    pub installments_count: i64,
+    pub start_date: String,
+    pub due_date: String,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoanPayment {
+    pub id: i64,
+    pub loan_id: i64,
+    pub wallet_id: i64,
+    pub wallet_name: String,
+    pub amount: f64,
+    pub payment_date: String,
+    pub notes: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewLoanPayment {
+    pub loan_id: i64,
+    pub wallet_id: i64,
+    pub amount: f64,
+    pub payment_date: String,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BudgetStatus {
+    pub id: i64,
+    pub category_id: i64,
+    pub category_name: String,
+    pub category_color: String,
+    pub month: String,
+    pub limit_amount: f64,
+    pub spent_amount: f64,
+    pub alert_threshold: f64,
+    pub percentage: f64,
+    pub alert_state: String, // "ok" | "warning" | "exceeded"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertBudget {
+    pub category_id: i64,
+    pub month: String,
+    pub limit_amount: f64,
+    pub alert_threshold: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CategoryBreakdown {
+    pub category_id: i64,
+    pub category_name: String,
+    pub color: String,
+    pub total: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonthlyTrend {
+    pub month: String,
+    pub income: f64,
+    pub expense: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DashboardSummary {
+    pub total_balance: f64,
+    pub monthly_income: f64,
+    pub monthly_expense: f64,
+    pub monthly_savings: f64,
+    pub total_owed_by_me: f64,
+    pub total_owed_to_me: f64,
+    pub net_worth: f64,
+    pub category_breakdown: Vec<CategoryBreakdown>,
+    pub monthly_trend: Vec<MonthlyTrend>,
+    pub budget_alerts: Vec<BudgetStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub currency: String,
+    pub user_name: String,
+}
+
+pub fn init_db(path: &Path) -> SqlResult<Connection> {
+    let conn = Connection::open(path)?;
+    setup_schema(&conn)?;
+    seed_defaults(&conn)?;
+    Ok(conn)
+}
+
+pub fn init_in_memory() -> SqlResult<Connection> {
+    let conn = Connection::open_in_memory()?;
+    setup_schema(&conn)?;
+    seed_defaults(&conn)?;
+    Ok(conn)
+}
+
+fn setup_schema(conn: &Connection) -> SqlResult<()> {
+    conn.execute_batch(
+        "
+        PRAGMA foreign_keys = ON;
+
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS wallets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            wallet_type TEXT NOT NULL,
+            balance REAL NOT NULL DEFAULT 0,
+            color TEXT NOT NULL DEFAULT '#10b981',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS categories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            icon TEXT NOT NULL DEFAULT 'tag',
+            color TEXT NOT NULL DEFAULT '#6366f1'
+        );
+
+        CREATE TABLE IF NOT EXISTS transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            wallet_id INTEGER NOT NULL,
+            to_wallet_id INTEGER,
+            category_id INTEGER,
+            tx_type TEXT NOT NULL,
+            amount REAL NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            tx_date TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (wallet_id) REFERENCES wallets(id) ON DELETE CASCADE,
+            FOREIGN KEY (to_wallet_id) REFERENCES wallets(id) ON DELETE SET NULL,
+            FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS loans (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            person_or_entity TEXT NOT NULL,
+            direction TEXT NOT NULL,
+            principal_amount REAL NOT NULL,
+            interest_rate REAL NOT NULL DEFAULT 0,
+            total_amount REAL NOT NULL,
+            paid_amount REAL NOT NULL DEFAULT 0,
+            installments_count INTEGER NOT NULL DEFAULT 1,
+            start_date TEXT NOT NULL,
+            due_date TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS loan_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            loan_id INTEGER NOT NULL,
+            wallet_id INTEGER NOT NULL,
+            amount REAL NOT NULL,
+            payment_date TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (loan_id) REFERENCES loans(id) ON DELETE CASCADE,
+            FOREIGN KEY (wallet_id) REFERENCES wallets(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS budgets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            category_id INTEGER NOT NULL,
+            month TEXT NOT NULL,
+            limit_amount REAL NOT NULL,
+            alert_threshold REAL NOT NULL DEFAULT 80.0,
+            UNIQUE(category_id, month),
+            FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
+        );
+        ",
+    )?;
+    Ok(())
+}
+
+fn seed_defaults(conn: &Connection) -> SqlResult<()> {
+    let settings_count: i64 =
+        conn.query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0))?;
+    if settings_count == 0 {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('currency', 'ج.م'), ('user_name', 'أحمد')",
+            [],
+        )?;
+    }
+
+    let cat_count: i64 =
+        conn.query_row("SELECT COUNT(*) FROM categories", [], |r| r.get(0))?;
+    if cat_count == 0 {
+        let default_cats = [
+            ("طعام ومشروبات", "expense", "utensils", "#f97316"),
+            ("مواصلات وبنزين", "expense", "car", "#3b82f6"),
+            ("سكن وإيجار", "expense", "home", "#8b5cf6"),
+            ("فواتير وكهرباء", "expense", "zap", "#eab308"),
+            ("صحة وعلاج", "expense", "heart", "#ef4444"),
+            ("تسوق وملابس", "expense", "shopping-bag", "#ec4899"),
+            ("تعليم وتطوير", "expense", "book", "#06b6d4"),
+            ("ترفيه وخروجات", "expense", "gamepad", "#14b8a6"),
+            ("أقساط وسداد ديون", "expense", "landmark", "#64748b"),
+            ("مصاريف أخرى", "expense", "tag", "#94a3b8"),
+            ("الراتب الشهري", "income", "briefcase", "#10b981"),
+            ("عمل حر / إضافي", "income", "laptop", "#22c55e"),
+            ("أرباح واستثمار", "income", "trending-up", "#059669"),
+            ("تحصيل دين", "income", "coins", "#84cc16"),
+            ("دخل آخر", "income", "plus-circle", "#14b8a6"),
+        ];
+        for (name, kind, icon, color) in default_cats {
+            conn.execute(
+                "INSERT INTO categories (name, kind, icon, color) VALUES (?1, ?2, ?3, ?4)",
+                params![name, kind, icon, color],
+            )?;
+        }
+    }
+
+    let wallet_count: i64 =
+        conn.query_row("SELECT COUNT(*) FROM wallets", [], |r| r.get(0))?;
+    if wallet_count == 0 {
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        conn.execute(
+            "INSERT INTO wallets (name, wallet_type, balance, color, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params!["المحفظة النقدية (كاش)", "cash", 0.0, "#10b981", now],
+        )?;
+        conn.execute(
+            "INSERT INTO wallets (name, wallet_type, balance, color, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params!["الحساب البنكي", "bank", 0.0, "#3b82f6", now],
+        )?;
+    }
+
+    Ok(())
+}
+
+// --- Settings ---
+pub fn get_settings(conn: &Connection) -> SqlResult<AppSettings> {
+    let currency: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'currency'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_else(|_| "ج.م".to_string());
+    let user_name: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'user_name'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_else(|_| "مستخدم".to_string());
+    Ok(AppSettings {
+        currency,
+        user_name,
+    })
+}
+
+pub fn update_settings(conn: &Connection, settings: AppSettings) -> SqlResult<AppSettings> {
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('currency', ?1)",
+        params![settings.currency],
+    )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('user_name', ?1)",
+        params![settings.user_name],
+    )?;
+    get_settings(conn)
+}
+
+// --- Wallets ---
+pub fn list_wallets(conn: &Connection) -> SqlResult<Vec<Wallet>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, wallet_type, balance, color, created_at FROM wallets ORDER BY id ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(Wallet {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            wallet_type: row.get(2)?,
+            balance: row.get(3)?,
+            color: row.get(4)?,
+            created_at: row.get(5)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn create_wallet(conn: &Connection, input: NewWallet) -> SqlResult<Wallet> {
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    conn.execute(
+        "INSERT INTO wallets (name, wallet_type, balance, color, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![input.name, input.wallet_type, input.balance, input.color, now],
+    )?;
+    let id = conn.last_insert_rowid();
+    conn.query_row(
+        "SELECT id, name, wallet_type, balance, color, created_at FROM wallets WHERE id = ?1",
+        params![id],
+        |row| {
+            Ok(Wallet {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                wallet_type: row.get(2)?,
+                balance: row.get(3)?,
+                color: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        },
+    )
+}
+
+pub fn delete_wallet(conn: &Connection, id: i64) -> SqlResult<()> {
+    conn.execute("DELETE FROM wallets WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+// --- Categories ---
+pub fn list_categories(conn: &Connection) -> SqlResult<Vec<Category>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, kind, icon, color FROM categories ORDER BY kind ASC, id ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(Category {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            kind: row.get(2)?,
+            icon: row.get(3)?,
+            color: row.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
+
+// --- Transactions ---
+pub fn list_transactions(conn: &Connection, month: Option<&str>) -> SqlResult<Vec<Transaction>> {
+    let sql = "
+        SELECT
+            t.id,
+            t.wallet_id,
+            w1.name AS wallet_name,
+            t.to_wallet_id,
+            w2.name AS to_wallet_name,
+            t.category_id,
+            COALESCE(c.name, CASE WHEN t.tx_type = 'transfer' THEN 'تحويل بين المحافظ' ELSE 'غير مصنف' END) AS category_name,
+            COALESCE(c.color, '#64748b') AS category_color,
+            t.tx_type,
+            t.amount,
+            t.description,
+            t.tx_date,
+            t.created_at
+        FROM transactions t
+        JOIN wallets w1 ON t.wallet_id = w1.id
+        LEFT JOIN wallets w2 ON t.to_wallet_id = w2.id
+        LEFT JOIN categories c ON t.category_id = c.id
+        WHERE (?1 IS NULL OR substr(t.tx_date, 1, 7) = ?1)
+        ORDER BY t.tx_date DESC, t.id DESC
+    ";
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params![month], |row| {
+        Ok(Transaction {
+            id: row.get(0)?,
+            wallet_id: row.get(1)?,
+            wallet_name: row.get(2)?,
+            to_wallet_id: row.get(3)?,
+            to_wallet_name: row.get(4)?,
+            category_id: row.get(5)?,
+            category_name: row.get(6)?,
+            category_color: row.get(7)?,
+            tx_type: row.get(8)?,
+            amount: row.get(9)?,
+            description: row.get(10)?,
+            tx_date: row.get(11)?,
+            created_at: row.get(12)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn create_transaction(conn: &mut Connection, input: NewTransaction) -> SqlResult<Transaction> {
+    if input.amount <= 0.0 {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "المبلغ يجب أن يكون أكبر من صفر".into(),
+        ));
+    }
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let tx = conn.transaction()?;
+
+    tx.execute(
+        "INSERT INTO transactions (wallet_id, to_wallet_id, category_id, tx_type, amount, description, tx_date, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            input.wallet_id,
+            input.to_wallet_id,
+            input.category_id,
+            input.tx_type,
+            input.amount,
+            input.description,
+            input.tx_date,
+            now
+        ],
+    )?;
+    let tx_id = tx.last_insert_rowid();
+
+    match input.tx_type.as_str() {
+        "expense" => {
+            tx.execute(
+                "UPDATE wallets SET balance = balance - ?1 WHERE id = ?2",
+                params![input.amount, input.wallet_id],
+            )?;
+        }
+        "income" => {
+            tx.execute(
+                "UPDATE wallets SET balance = balance + ?1 WHERE id = ?2",
+                params![input.amount, input.wallet_id],
+            )?;
+        }
+        "transfer" => {
+            let to_id = input.to_wallet_id.ok_or_else(|| {
+                rusqlite::Error::InvalidParameterName("يجب تحديد المحفظة المحول إليها".into())
+            })?;
+            tx.execute(
+                "UPDATE wallets SET balance = balance - ?1 WHERE id = ?2",
+                params![input.amount, input.wallet_id],
+            )?;
+            tx.execute(
+                "UPDATE wallets SET balance = balance + ?1 WHERE id = ?2",
+                params![input.amount, to_id],
+            )?;
+        }
+        _ => {}
+    }
+
+    tx.commit()?;
+
+    let mut items = list_transactions(conn, None)?;
+    Ok(items.into_iter().find(|t| t.id == tx_id).unwrap())
+}
+
+pub fn delete_transaction(conn: &mut Connection, id: i64) -> SqlResult<()> {
+    let tx = conn.transaction()?;
+    let (wallet_id, to_wallet_id, tx_type, amount): (i64, Option<i64>, String, f64) = tx
+        .query_row(
+            "SELECT wallet_id, to_wallet_id, tx_type, amount FROM transactions WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+
+    match tx_type.as_str() {
+        "expense" => {
+            tx.execute(
+                "UPDATE wallets SET balance = balance + ?1 WHERE id = ?2",
+                params![amount, wallet_id],
+            )?;
+        }
+        "income" => {
+            tx.execute(
+                "UPDATE wallets SET balance = balance - ?1 WHERE id = ?2",
+                params![amount, wallet_id],
+            )?;
+        }
+        "transfer" => {
+            tx.execute(
+                "UPDATE wallets SET balance = balance + ?1 WHERE id = ?2",
+                params![amount, wallet_id],
+            )?;
+            if let Some(to_id) = to_wallet_id {
+                tx.execute(
+                    "UPDATE wallets SET balance = balance - ?1 WHERE id = ?2",
+                    params![amount, to_id],
+                )?;
+            }
+        }
+        _ => {}
+    }
+
+    tx.execute("DELETE FROM transactions WHERE id = ?1", params![id])?;
+    tx.commit()?;
+    Ok(())
+}
+
+// --- Loans & Debts ---
+pub fn list_loans(conn: &Connection) -> SqlResult<Vec<Loan>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, person_or_entity, direction, principal_amount, interest_rate, total_amount, paid_amount, installments_count, start_date, due_date, status, notes, created_at
+         FROM loans ORDER BY status ASC, due_date ASC, id DESC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(Loan {
+            id: row.get(0)?,
+            person_or_entity: row.get(1)?,
+            direction: row.get(2)?,
+            principal_amount: row.get(3)?,
+            interest_rate: row.get(4)?,
+            total_amount: row.get(5)?,
+            paid_amount: row.get(6)?,
+            installments_count: row.get(7)?,
+            start_date: row.get(8)?,
+            due_date: row.get(9)?,
+            status: row.get(10)?,
+            notes: row.get(11)?,
+            created_at: row.get(12)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn create_loan(conn: &Connection, input: NewLoan) -> SqlResult<Loan> {
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let total_amount = input.principal_amount * (1.0 + input.interest_rate / 100.0);
+    conn.execute(
+        "INSERT INTO loans (person_or_entity, direction, principal_amount, interest_rate, total_amount, paid_amount, installments_count, start_date, due_date, status, notes, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0.0, ?6, ?7, ?8, 'active', ?9, ?10)",
+        params![
+            input.person_or_entity,
+            input.direction,
+            input.principal_amount,
+            input.interest_rate,
+            total_amount,
+            input.installments_count.max(1),
+            input.start_date,
+            input.due_date,
+            input.notes,
+            now
+        ],
+    )?;
+    let id = conn.last_insert_rowid();
+    conn.query_row(
+        "SELECT id, person_or_entity, direction, principal_amount, interest_rate, total_amount, paid_amount, installments_count, start_date, due_date, status, notes, created_at FROM loans WHERE id = ?1",
+        params![id],
+        |row| {
+            Ok(Loan {
+                id: row.get(0)?,
+                person_or_entity: row.get(1)?,
+                direction: row.get(2)?,
+                principal_amount: row.get(3)?,
+                interest_rate: row.get(4)?,
+                total_amount: row.get(5)?,
+                paid_amount: row.get(6)?,
+                installments_count: row.get(7)?,
+                start_date: row.get(8)?,
+                due_date: row.get(9)?,
+                status: row.get(10)?,
+                notes: row.get(11)?,
+                created_at: row.get(12)?,
+            })
+        },
+    )
+}
+
+pub fn delete_loan(conn: &Connection, id: i64) -> SqlResult<()> {
+    conn.execute("DELETE FROM loans WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+pub fn list_loan_payments(conn: &Connection, loan_id: i64) -> SqlResult<Vec<LoanPayment>> {
+    let mut stmt = conn.prepare(
+        "SELECT lp.id, lp.loan_id, lp.wallet_id, w.name, lp.amount, lp.payment_date, lp.notes, lp.created_at
+         FROM loan_payments lp
+         JOIN wallets w ON lp.wallet_id = w.id
+         WHERE lp.loan_id = ?1
+         ORDER BY lp.payment_date DESC, lp.id DESC",
+    )?;
+    let rows = stmt.query_map(params![loan_id], |row| {
+        Ok(LoanPayment {
+            id: row.get(0)?,
+            loan_id: row.get(1)?,
+            wallet_id: row.get(2)?,
+            wallet_name: row.get(3)?,
+            amount: row.get(4)?,
+            payment_date: row.get(5)?,
+            notes: row.get(6)?,
+            created_at: row.get(7)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn record_loan_payment(conn: &mut Connection, input: NewLoanPayment) -> SqlResult<Loan> {
+    if input.amount <= 0.0 {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "مبلغ السداد يجب أن يكون أكبر من صفر".into(),
+        ));
+    }
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let tx = conn.transaction()?;
+
+    let (person, direction, total_amount, paid_amount): (String, String, f64, f64) = tx.query_row(
+        "SELECT person_or_entity, direction, total_amount, paid_amount FROM loans WHERE id = ?1",
+        params![input.loan_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+
+    tx.execute(
+        "INSERT INTO loan_payments (loan_id, wallet_id, amount, payment_date, notes, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            input.loan_id,
+            input.wallet_id,
+            input.amount,
+            input.payment_date,
+            input.notes,
+            now
+        ],
+    )?;
+
+    let new_paid = paid_amount + input.amount;
+    let new_status = if new_paid + 0.001 >= total_amount {
+        "paid"
+    } else {
+        "active"
+    };
+
+    tx.execute(
+        "UPDATE loans SET paid_amount = ?1, status = ?2 WHERE id = ?3",
+        params![new_paid, new_status, input.loan_id],
+    )?;
+
+    // Also update wallet balance and record a transaction
+    let (tx_type, desc, cat_name) = if direction == "owed_by_me" {
+        tx.execute(
+            "UPDATE wallets SET balance = balance - ?1 WHERE id = ?2",
+            params![input.amount, input.wallet_id],
+        )?;
+        (
+            "expense",
+            format!("سداد قسط/دين: {}", person),
+            "أقساط وسداد ديون",
+        )
+    } else {
+        tx.execute(
+            "UPDATE wallets SET balance = balance + ?1 WHERE id = ?2",
+            params![input.amount, input.wallet_id],
+        )?;
+        ("income", format!("تحصيل دين من: {}", person), "تحصيل دين")
+    };
+
+    let cat_id: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM categories WHERE name = ?1 LIMIT 1",
+            params![cat_name],
+            |r| r.get(0),
+        )
+        .ok();
+
+    tx.execute(
+        "INSERT INTO transactions (wallet_id, to_wallet_id, category_id, tx_type, amount, description, tx_date, created_at)
+         VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            input.wallet_id,
+            cat_id,
+            tx_type,
+            input.amount,
+            desc,
+            input.payment_date,
+            now
+        ],
+    )?;
+
+    tx.commit()?;
+
+    conn.query_row(
+        "SELECT id, person_or_entity, direction, principal_amount, interest_rate, total_amount, paid_amount, installments_count, start_date, due_date, status, notes, created_at FROM loans WHERE id = ?1",
+        params![input.loan_id],
+        |row| {
+            Ok(Loan {
+                id: row.get(0)?,
+                person_or_entity: row.get(1)?,
+                direction: row.get(2)?,
+                principal_amount: row.get(3)?,
+                interest_rate: row.get(4)?,
+                total_amount: row.get(5)?,
+                paid_amount: row.get(6)?,
+                installments_count: row.get(7)?,
+                start_date: row.get(8)?,
+                due_date: row.get(9)?,
+                status: row.get(10)?,
+                notes: row.get(11)?,
+                created_at: row.get(12)?,
+            })
+        },
+    )
+}
+
+// --- Budgets ---
+pub fn list_budgets(conn: &Connection, month: &str) -> SqlResult<Vec<BudgetStatus>> {
+    let sql = "
+        SELECT
+            b.id,
+            b.category_id,
+            c.name,
+            c.color,
+            b.month,
+            b.limit_amount,
+            COALESCE((
+                SELECT SUM(t.amount)
+                FROM transactions t
+                WHERE t.category_id = b.category_id
+                  AND t.tx_type = 'expense'
+                  AND substr(t.tx_date, 1, 7) = b.month
+            ), 0.0) AS spent_amount,
+            b.alert_threshold
+        FROM budgets b
+        JOIN categories c ON b.category_id = c.id
+        WHERE b.month = ?1
+        ORDER BY b.id ASC
+    ";
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params![month], |row| {
+        let limit_amount: f64 = row.get(5)?;
+        let spent_amount: f64 = row.get(6)?;
+        let alert_threshold: f64 = row.get(7)?;
+        let percentage = if limit_amount > 0.0 {
+            (spent_amount / limit_amount) * 100.0
+        } else {
+            0.0
+        };
+        let alert_state = if percentage >= 100.0 {
+            "exceeded".to_string()
+        } else if percentage >= alert_threshold {
+            "warning".to_string()
+        } else {
+            "ok".to_string()
+        };
+        Ok(BudgetStatus {
+            id: row.get(0)?,
+            category_id: row.get(1)?,
+            category_name: row.get(2)?,
+            category_color: row.get(3)?,
+            month: row.get(4)?,
+            limit_amount,
+            spent_amount,
+            alert_threshold,
+            percentage,
+            alert_state,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn upsert_budget(conn: &Connection, input: UpsertBudget) -> SqlResult<Vec<BudgetStatus>> {
+    conn.execute(
+        "INSERT INTO budgets (category_id, month, limit_amount, alert_threshold)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(category_id, month) DO UPDATE SET
+           limit_amount = excluded.limit_amount,
+           alert_threshold = excluded.alert_threshold",
+        params![
+            input.category_id,
+            input.month,
+            input.limit_amount,
+            input.alert_threshold
+        ],
+    )?;
+    list_budgets(conn, &input.month)
+}
+
+pub fn delete_budget(conn: &Connection, id: i64) -> SqlResult<()> {
+    conn.execute("DELETE FROM budgets WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+// --- Dashboard & Reports ---
+pub fn get_dashboard_summary(conn: &Connection, month: &str) -> SqlResult<DashboardSummary> {
+    let total_balance: f64 = conn
+        .query_row("SELECT COALESCE(SUM(balance), 0.0) FROM wallets", [], |r| {
+            r.get(0)
+        })?;
+
+    let monthly_income: f64 = conn.query_row(
+        "SELECT COALESCE(SUM(amount), 0.0) FROM transactions WHERE tx_type = 'income' AND substr(tx_date, 1, 7) = ?1",
+        params![month],
+        |r| r.get(0),
+    )?;
+
+    let monthly_expense: f64 = conn.query_row(
+        "SELECT COALESCE(SUM(amount), 0.0) FROM transactions WHERE tx_type = 'expense' AND substr(tx_date, 1, 7) = ?1",
+        params![month],
+        |r| r.get(0),
+    )?;
+
+    let total_owed_by_me: f64 = conn.query_row(
+        "SELECT COALESCE(SUM(MAX(0.0, total_amount - paid_amount)), 0.0) FROM loans WHERE direction = 'owed_by_me' AND status = 'active'",
+        [],
+        |r| r.get(0),
+    )?;
+
+    let total_owed_to_me: f64 = conn.query_row(
+        "SELECT COALESCE(SUM(MAX(0.0, total_amount - paid_amount)), 0.0) FROM loans WHERE direction = 'owed_to_me' AND status = 'active'",
+        [],
+        |r| r.get(0),
+    )?;
+
+    let mut cat_stmt = conn.prepare(
+        "SELECT c.id, c.name, c.color, COALESCE(SUM(t.amount), 0.0) AS total
+         FROM transactions t
+         JOIN categories c ON t.category_id = c.id
+         WHERE t.tx_type = 'expense' AND substr(t.tx_date, 1, 7) = ?1
+         GROUP BY c.id
+         ORDER BY total DESC",
+    )?;
+    let category_breakdown: Vec<CategoryBreakdown> = cat_stmt
+        .query_map(params![month], |r| {
+            Ok(CategoryBreakdown {
+                category_id: r.get(0)?,
+                category_name: r.get(1)?,
+                color: r.get(2)?,
+                total: r.get(3)?,
+            })
+        })?
+        .collect::<SqlResult<Vec<_>>>()?;
+
+    let mut trend_stmt = conn.prepare(
+        "SELECT substr(tx_date, 1, 7) AS m,
+                COALESCE(SUM(CASE WHEN tx_type = 'income' THEN amount ELSE 0.0 END), 0.0),
+                COALESCE(SUM(CASE WHEN tx_type = 'expense' THEN amount ELSE 0.0 END), 0.0)
+         FROM transactions
+         WHERE tx_type IN ('income', 'expense')
+         GROUP BY m
+         ORDER BY m DESC
+         LIMIT 6",
+    )?;
+    let mut monthly_trend: Vec<MonthlyTrend> = trend_stmt
+        .query_map([], |r| {
+            Ok(MonthlyTrend {
+                month: r.get(0)?,
+                income: r.get(1)?,
+                expense: r.get(2)?,
+            })
+        })?
+        .collect::<SqlResult<Vec<_>>>()?;
+    monthly_trend.reverse();
+
+    let budget_alerts: Vec<BudgetStatus> = list_budgets(conn, month)?
+        .into_iter()
+        .filter(|b| b.alert_state != "ok")
+        .collect();
+
+    Ok(DashboardSummary {
+        total_balance,
+        monthly_income,
+        monthly_expense,
+        monthly_savings: monthly_income - monthly_expense,
+        total_owed_by_me,
+        total_owed_to_me,
+        net_worth: total_balance + total_owed_to_me - total_owed_by_me,
+        category_breakdown,
+        monthly_trend,
+        budget_alerts,
+    })
+}
+
+pub fn export_transactions_csv(conn: &Connection, month: Option<&str>) -> SqlResult<String> {
+    let txs = list_transactions(conn, month)?;
+    let mut csv = String::from("\u{FEFF}التاريخ,النوع,المحفظة,التصنيف,المبلغ,الوصف\n");
+    for t in txs {
+        let type_ar = match t.tx_type.as_str() {
+            "income" => "دخل",
+            "expense" => "مصروف",
+            "transfer" => "تحويل",
+            _ => &t.tx_type,
+        };
+        let desc = t.description.replace('"', "\"\"");
+        csv.push_str(&format!(
+            "{},{},{},{},{:.2},\"{}\"\n",
+            t.tx_date, type_ar, t.wallet_name, t.category_name, t.amount, desc
+        ));
+    }
+    Ok(csv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_wallet_and_transaction_balance_updates() {
+        let mut conn = init_in_memory().unwrap();
+        let wallets = list_wallets(&conn).unwrap();
+        assert_eq!(wallets.len(), 2);
+        let cash_id = wallets[0].id;
+
+        let income = create_transaction(
+            &mut conn,
+            NewTransaction {
+                wallet_id: cash_id,
+                to_wallet_id: None,
+                category_id: None,
+                tx_type: "income".into(),
+                amount: 5000.0,
+                description: "راتب".into(),
+                tx_date: "2026-12-01".into(),
+            },
+        )
+        .unwrap();
+
+        let expense = create_transaction(
+            &mut conn,
+            NewTransaction {
+                wallet_id: cash_id,
+                to_wallet_id: None,
+                category_id: Some(1),
+                tx_type: "expense".into(),
+                amount: 1200.0,
+                description: "سوبر ماركت".into(),
+                tx_date: "2026-12-05".into(),
+            },
+        )
+        .unwrap();
+
+        let wallets_after = list_wallets(&conn).unwrap();
+        assert!((wallets_after[0].balance - 3800.0).abs() < 1e-6);
+
+        delete_transaction(&mut conn, expense.id).unwrap();
+        let wallets_reverted = list_wallets(&conn).unwrap();
+        assert!((wallets_reverted[0].balance - 5000.0).abs() < 1e-6);
+
+        delete_transaction(&mut conn, income.id).unwrap();
+        let wallets_zero = list_wallets(&conn).unwrap();
+        assert!((wallets_zero[0].balance - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_loan_and_payment_flow() {
+        let mut conn = init_in_memory().unwrap();
+        let wallets = list_wallets(&conn).unwrap();
+        let bank_id = wallets[1].id;
+
+        create_transaction(
+            &mut conn,
+            NewTransaction {
+                wallet_id: bank_id,
+                to_wallet_id: None,
+                category_id: None,
+                tx_type: "income".into(),
+                amount: 10000.0,
+                description: "رصيد افتتاحي".into(),
+                tx_date: "2026-12-01".into(),
+            },
+        )
+        .unwrap();
+
+        let loan = create_loan(
+            &conn,
+            NewLoan {
+                person_or_entity: "بنك مصر".into(),
+                direction: "owed_by_me".into(),
+                principal_amount: 4000.0,
+                interest_rate: 10.0,
+                installments_count: 4,
+                start_date: "2026-12-01".into(),
+                due_date: "2027-01-01".into(),
+                notes: "قرض شخصي".into(),
+            },
+        )
+        .unwrap();
+        assert!((loan.total_amount - 4400.0).abs() < 1e-6);
+        assert_eq!(loan.status, "active");
+
+        let updated_loan = record_loan_payment(
+            &mut conn,
+            NewLoanPayment {
+                loan_id: loan.id,
+                wallet_id: bank_id,
+                amount: 4400.0,
+                payment_date: "2026-12-15".into(),
+                notes: "سداد كامل".into(),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(updated_loan.status, "paid");
+        let wallets_after = list_wallets(&conn).unwrap();
+        assert!((wallets_after[1].balance - 5600.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_budgets_and_csv_export() {
+        let mut conn = init_in_memory().unwrap();
+        let wallets = list_wallets(&conn).unwrap();
+        let cash_id = wallets[0].id;
+
+        upsert_budget(
+            &conn,
+            UpsertBudget {
+                category_id: 1,
+                month: "2026-12".into(),
+                limit_amount: 1000.0,
+                alert_threshold: 80.0,
+            },
+        )
+        .unwrap();
+
+        create_transaction(
+            &mut conn,
+            NewTransaction {
+                wallet_id: cash_id,
+                to_wallet_id: None,
+                category_id: Some(1),
+                tx_type: "expense".into(),
+                amount: 850.0,
+                description: "غداء".into(),
+                tx_date: "2026-12-10".into(),
+            },
+        )
+        .unwrap();
+
+        let summary = get_dashboard_summary(&conn, "2026-12").unwrap();
+        assert_eq!(summary.budget_alerts.len(), 1);
+        assert_eq!(summary.budget_alerts[0].alert_state, "warning");
+
+        let csv = export_transactions_csv(&conn, Some("2026-12")).unwrap();
+        assert!(csv.contains("غداء"));
+        assert!(csv.starts_with('\u{FEFF}'));
+    }
+}

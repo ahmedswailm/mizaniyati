@@ -1,0 +1,167 @@
+use masarifi_core as db;
+
+use db::{
+    AppSettings, AppState, BudgetStatus, Category, DashboardSummary, Loan, LoanPayment, NewLoan,
+    NewLoanPayment, NewTransaction, NewWallet, Transaction, UpsertBudget, Wallet,
+};
+use std::sync::Mutex;
+use tauri::Manager;
+
+fn map_err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+#[tauri::command]
+fn get_settings(state: tauri::State<AppState>) -> Result<AppSettings, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::get_settings(&conn).map_err(map_err)
+}
+
+#[tauri::command]
+fn update_settings(state: tauri::State<AppState>, settings: AppSettings) -> Result<AppSettings, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::update_settings(&conn, settings).map_err(map_err)
+}
+
+#[tauri::command]
+fn list_wallets(state: tauri::State<AppState>) -> Result<Vec<Wallet>, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::list_wallets(&conn).map_err(map_err)
+}
+
+#[tauri::command]
+fn create_wallet(state: tauri::State<AppState>, input: NewWallet) -> Result<Wallet, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::create_wallet(&conn, input).map_err(map_err)
+}
+
+#[tauri::command]
+fn delete_wallet(state: tauri::State<AppState>, id: i64) -> Result<(), String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::delete_wallet(&conn, id).map_err(map_err)
+}
+
+#[tauri::command]
+fn list_categories(state: tauri::State<AppState>) -> Result<Vec<Category>, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::list_categories(&conn).map_err(map_err)
+}
+
+#[tauri::command]
+fn list_transactions(state: tauri::State<AppState>, month: Option<String>) -> Result<Vec<Transaction>, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::list_transactions(&conn, month.as_deref()).map_err(map_err)
+}
+
+#[tauri::command]
+fn create_transaction(state: tauri::State<AppState>, input: NewTransaction) -> Result<Transaction, String> {
+    let mut conn = state.db.lock().map_err(map_err)?;
+    db::create_transaction(&mut conn, input).map_err(map_err)
+}
+
+#[tauri::command]
+fn delete_transaction(state: tauri::State<AppState>, id: i64) -> Result<(), String> {
+    let mut conn = state.db.lock().map_err(map_err)?;
+    db::delete_transaction(&mut conn, id).map_err(map_err)
+}
+
+#[tauri::command]
+fn list_loans(state: tauri::State<AppState>) -> Result<Vec<Loan>, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::list_loans(&conn).map_err(map_err)
+}
+
+#[tauri::command]
+fn create_loan(state: tauri::State<AppState>, input: NewLoan) -> Result<Loan, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::create_loan(&conn, input).map_err(map_err)
+}
+
+#[tauri::command]
+fn delete_loan(state: tauri::State<AppState>, id: i64) -> Result<(), String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::delete_loan(&conn, id).map_err(map_err)
+}
+
+#[tauri::command]
+fn list_loan_payments(state: tauri::State<AppState>, loan_id: i64) -> Result<Vec<LoanPayment>, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::list_loan_payments(&conn, loan_id).map_err(map_err)
+}
+
+#[tauri::command]
+fn record_loan_payment(state: tauri::State<AppState>, input: NewLoanPayment) -> Result<Loan, String> {
+    let mut conn = state.db.lock().map_err(map_err)?;
+    db::record_loan_payment(&mut conn, input).map_err(map_err)
+}
+
+#[tauri::command]
+fn list_budgets(state: tauri::State<AppState>, month: String) -> Result<Vec<BudgetStatus>, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::list_budgets(&conn, &month).map_err(map_err)
+}
+
+#[tauri::command]
+fn upsert_budget(state: tauri::State<AppState>, input: UpsertBudget) -> Result<Vec<BudgetStatus>, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::upsert_budget(&conn, input).map_err(map_err)
+}
+
+#[tauri::command]
+fn delete_budget(state: tauri::State<AppState>, id: i64) -> Result<(), String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::delete_budget(&conn, id).map_err(map_err)
+}
+
+#[tauri::command]
+fn get_dashboard_summary(state: tauri::State<AppState>, month: String) -> Result<DashboardSummary, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::get_dashboard_summary(&conn, &month).map_err(map_err)
+}
+
+#[tauri::command]
+fn export_transactions_csv(state: tauri::State<AppState>, month: Option<String>) -> Result<String, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::export_transactions_csv(&conn, month.as_deref()).map_err(map_err)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let app_dir = app
+                .path()
+                .app_data_dir()
+                .expect("failed to resolve app data dir");
+            std::fs::create_dir_all(&app_dir)?;
+            let db_path = app_dir.join("masarifi.db");
+            let conn = db::init_db(&db_path)?;
+            app.manage(AppState {
+                db: Mutex::new(conn),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            update_settings,
+            list_wallets,
+            create_wallet,
+            delete_wallet,
+            list_categories,
+            list_transactions,
+            create_transaction,
+            delete_transaction,
+            list_loans,
+            create_loan,
+            delete_loan,
+            list_loan_payments,
+            record_loan_payment,
+            list_budgets,
+            upsert_budget,
+            delete_budget,
+            get_dashboard_summary,
+            export_transactions_csv,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
