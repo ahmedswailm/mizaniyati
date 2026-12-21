@@ -1,9 +1,13 @@
-name: Build Windows Installer (EXE & MSI)
+name: Build & Release Windows EXE
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-windows:
@@ -22,7 +26,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build Tauri Windows App (.exe / .msi)
+      - name: Build & Release Tauri Windows EXE
         uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
+          tagName: v1.0.0
+          releaseName: "Mizaniyati v1.0.0 (ميزانيتي)"
+          releaseBody: "الإصدار الأول من تطبيق **ميزانيتي** لإدارة المصاريف الشخصية والقروض والمديونية (ملف تثبيت Windows .exe)."
+          releaseDraft: false
+          prerelease: false
           args: --target x86_64-pc-windows-msvc
