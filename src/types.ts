@@ -20,6 +20,14 @@ export interface Category {
   kind: "expense" | "income";
   icon: string;
   color: string;
+  archived?: boolean;
+}
+
+export interface NewCategory {
+  name: string;
+  kind: "expense" | "income";
+  icon: string;
+  color: string;
 }
 
 export interface Transaction {
@@ -143,6 +151,29 @@ export interface DashboardSummary {
 export interface AppSettings {
   currency: string;
   user_name: string;
+  onboarding_done?: boolean;
+}
+
+export interface CsvImportResult {
+  inserted_count: number;
+  skipped_duplicates: number;
+  inserted_ids: number[];
+}
+
+export interface DebtPayoffItem {
+  loan_id: number;
+  person_or_entity: string;
+  months_to_payoff: number;
+  total_interest_paid: number;
+  payoff_date: string;
+}
+
+export interface DebtPayoffPlan {
+  strategy: "avalanche" | "snowball";
+  extra_monthly: number;
+  total_months: number;
+  total_interest: number;
+  items: DebtPayoffItem[];
 }
 
 export interface RecurringTransaction {

@@ -24,19 +24,18 @@
 > Free code signing provided by SignPath.io, certificate by SignPath Foundation.
 
 ## ✨ المميزات الرئيسية
-- **لوحة تحكم شاملة (Dashboard):** إجمالي الأرصدة، دخل ومصاريف الشهر، صافي الثروة، ورسوم بيانية تفاعلية.
-- **إدارة المحافظ والحسابات (Multi-Wallets):** كاش، حسابات بنكية، محافظ إلكترونية (فودافون كاش / انستاباي)، وبطاقات ائتمان مع دعم التحويل بين المحافظ.
-- **إدارة القروض والمديونية (Loans & Debts):** تتبع القروض والأقساط التي عليك والمستحقات التي لك، حساب الفائدة والأقساط، جدول الأقساط التفصيلي، وربط السداد تلقائياً بالمحافظ.
-- **الفواتير والمعاملات المتكررة (Recurring):** جدولة أسبوعية/شهرية/سنوية للمصاريف والدخل الثابت مع تنفيذ تلقائي للمستحق.
-- **الميزانيات الشهرية والتنبيهات (Budgets & Alerts):** تحديد سقف شهري لكل تصنيف مع تنبيهات ذكية قبل وبعد تجاوز الحد.
-- **الأمان والنسخ الاحتياطي:** قفل واجهة برقم سري (PIN)، ونسخ احتياطي واستعادة كاملة بصيغة JSON، وتصدير CSV بترميز UTF-8 BOM.
-- **واجهة عربية كاملة (RTL):** تصميم داكن عصري وسريع وخفيف على الجهاز.
+- **لوحة تحكم شاملة (Dashboard) وتوقع السيولة:** إجمالي الأرصدة، دخل ومصاريف الشهر، صافي الثروة، وتوقع الالتزامات للـ 30 يوم القادمة (**Safe to Spend**).
+- **معالج الإعداد الأول (Onboarding) وإدارة التصنيفات:** إعداد سريع عند أول تشغيل، وإضافة/تعديل/أرشفة التصنيفات.
+- **إدارة المحافظ والحسابات (Multi-Wallets):** كاش، حسابات بنكية، محافظ إلكترونية، وبطاقات ائتمان مع دعم التعديل والتحويل.
+- **إدارة القروض والمديونية ومخطط السداد:** تتبع القروض والأقساط (لك وعليك)، جدول الأقساط التفصيلي، ومحاكاة سداد الديون (**Avalanche / Snowball**).
+- **استيراد وتصدير CSV وطباعة التقارير:** استيراد معاملات مع كشف التكرار والتراجع، وتصدير CSV بترميز UTF-8 BOM، وتقارير A4 جاهزة للطباعة/PDF.
+- **الفواتير المتكررة، الميزانيات، والأمان:** أتمتة المعاملات الثابتة، تنبيهات الميزانيات، قفل واجهة (PIN)، ونسخ احتياطي كامل JSON.
 
 > راجع [CHANGELOG.md](./CHANGELOG.md) لمعرفة تفاصيل كل تحديث.
 
 ## 🛠️ التقنيات المستخدمة
 - **Backend:** Rust, Tauri v2, SQLite (`rusqlite` bundled), Serde, Chrono
-- **Frontend:** React 18, TypeScript, Vite, Lucide Icons
+- **Frontend:** React 18, TypeScript, Vite, Lucide Icons, `@fontsource/cairo` (مضمّن محلياً)
 - **CI/CD:** GitHub Actions لبناء ملف التثبيت لويندوز (`.exe`) والتحقق من الاختبارات.
 
 ## 🚀 التشغيل والبناء محلياً
@@ -56,12 +55,13 @@ npm run tauri build
 - **Instagram:** [@ahmedswailm](https://www.instagram.com/ahmedswailm?dmpr=NXU2MDR2dzhvMjk2)
 - **X (Twitter):** [@Ahmed_Swailm](https://x.com/Ahmed_Swailm)
 
-## 🔐 سياسة التوقيع الرقمي والخصوصية (Code Signing & Privacy Policy)
+## Code signing policy
 Only binaries built by GitHub Actions from tagged releases of this public repository are submitted for signing, and every release requires manual approval before signing. No locally built binaries are signed.
 - **Authors:** Ahmed Swailm (`@ahmedswailm`)
 - **Reviewers:** Ahmed Swailm (`@ahmedswailm`)
 - **Approvers:** Ahmed Swailm (`@ahmedswailm`)
-- **Privacy Policy:** راجع [PRIVACY.md](./PRIVACY.md)
+- **Privacy Policy:** [PRIVACY.md](./PRIVACY.md)
+- **Security Policy:** [SECURITY.md](./SECURITY.md)
 - **Attribution:** Free code signing provided by SignPath.io, certificate by SignPath Foundation.
 
 ## 📄 الحقوق والترخيص (License)

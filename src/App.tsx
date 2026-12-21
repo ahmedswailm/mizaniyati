@@ -5,8 +5,10 @@ import {
   ArrowLeftRight,
   ArrowUpRight,
   Calendar,
+  Copy,
   CreditCard,
   Download,
+  FileSpreadsheet,
   HandCoins,
   Landmark,
   LayoutDashboard,
@@ -19,6 +21,7 @@ import {
   Settings,
   ShieldCheck,
   Smartphone,
+  Tag,
   Trash2,
   TrendingUp,
   Upload,
@@ -26,6 +29,10 @@ import {
   X,
 } from "lucide-react";
 import { api } from "./api";
+import { CategoryManagerModal } from "./components/CategoryManagerModal";
+import { CsvImportModal } from "./components/CsvImportModal";
+import { OnboardingModal } from "./components/OnboardingModal";
+import { ReportsAndPlannerPage } from "./components/ReportsAndPlannerPage";
 import type {
   AppSettings,
   BudgetStatus,
@@ -46,6 +53,7 @@ type Page =
   | "loans"
   | "wallets"
   | "budgets"
+  | "reports"
   | "settings";
 
 function localIsoDate(d = new Date()): string {
@@ -53,7 +61,7 @@ function localIsoDate(d = new Date()): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-const APP_VERSION = "1.2.1";
+const APP_VERSION = "1.3.0";
 
 function isNewerVersion(remoteTag: string, current: string): boolean {
   const clean = (v: string) =>
@@ -77,7 +85,8 @@ export default function App() {
   const [month, setMonth] = useState<string>(CURRENT_MONTH);
   const [settings, setSettings] = useState<AppSettings>({
     currency: "ج.م",
-    user_name: "مستخدم",
+    user_name: "",
+    onboarding_done: true,
   });
   const [wallets, setWallets] = useState<Wallet[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -104,12 +113,17 @@ export default function App() {
   const [loanTab, setLoanTab] = useState<"owed_by_me" | "owed_to_me">("owed_by_me");
 
   // Modals & Updates
+  const [showOnboarding, setShowOnboarding] = useState(false);
+  const [showCsvImportModal, setShowCsvImportModal] = useState(false);
+  const [showCategoryModal, setShowCategoryModal] = useState(false);
   const [showTxModal, setShowTxModal] = useState(false);
   const [editTxTarget, setEditTxTarget] = useState<Transaction | null>(null);
   const [showRecurringModal, setShowRecurringModal] = useState(false);
+  const [editRecurringTarget, setEditRecurringTarget] = useState<RecurringTransaction | null>(null);
   const [showWalletModal, setShowWalletModal] = useState(false);
   const [editWalletTarget, setEditWalletTarget] = useState<Wallet | null>(null);
   const [showLoanModal, setShowLoanModal] = useState(false);
+  const [editLoanTarget, setEditLoanTarget] = useState<Loan | null>(null);
   const [payLoanTarget, setPayLoanTarget] = useState<Loan | null>(null);
   const [historyLoanTarget, setHistoryLoanTarget] = useState<Loan | null>(null);
   const [scheduleLoanTarget, setScheduleLoanTarget] = useState<Loan | null>(null);
@@ -168,6 +182,9 @@ export default function App() {
       setSummary(sum);
       setForecast(fc);
       setPinEnabled(hasP);
+      if (st.onboarding_done === false && txs.length === 0) {
+        setShowOnboarding(true);
+      }
     } catch (err: any) {
       setStatusMsg(err?.message || String(err));
     }
@@ -235,18 +252,19 @@ export default function App() {
     { id: "recurring", label: "الفواتير المتكررة", icon: <RefreshCw size={19} /> },
     { id: "loans", label: "القروض والمديونية", icon: <HandCoins size={19} /> },
     { id: "wallets", label: "المحافظ والحسابات", icon: <WalletIcon size={19} /> },
-    { id: "budgets", label: "الميزانيات والتقارير", icon: <PieChart size={19} /> },
+    { id: "budgets", label: "الميزانيات", icon: <PieChart size={19} /> },
+    { id: "reports", label: "التقارير ومخطط السداد", icon: <TrendingUp size={19} /> },
     { id: "settings", label: "الإعدادات والحماية", icon: <Settings size={19} /> },
   ];
 
   const pageMeta: Record<Page, { title: string; sub: string }> = {
     dashboard: {
-      title: `أهلاً ${settings.user_name} 👋`,
+      title: settings.user_name ? `أهلاً ${settings.user_name} 👋` : "أهلاً بك في ميزانيتي 👋",
       sub: "ملخص وضعك المالي، المصاريف، والقروض لشهر " + month,
     },
     transactions: {
       title: "المصاريف والدخل والتحويلات",
-      sub: "سجل جميع معاملاتك اليومية وصدّرها لملف Excel / CSV",
+      sub: "سجل جميع معاملاتك اليومية وصدّرها أو استوردها عبر CSV",
     },
     recurring: {
       title: "الفواتير والمعاملات المتكررة",
@@ -264,9 +282,13 @@ export default function App() {
       title: "الميزانيات الشهرية والتنبيهات",
       sub: "حدد سقفاً لكل تصنيف واحصل على تنبيه قبل تجاوزه",
     },
+    reports: {
+      title: "التقارير المالية ومخطط سداد الديون",
+      sub: "كشف حساب، طباعة PDF، ومحاكاة سداد الديون (Avalanche / Snowball)",
+    },
     settings: {
       title: "الإعدادات، الأمان، والنسخ الاحتياطي",
-      sub: "تخصيص العملة، قفل التطبيق (PIN)، والنسخ الاحتياطي لقاعدة البيانات",
+      sub: "تخصيص العملة، التصنيفات، قفل التطبيق (PIN)، والنسخ الاحتياطي",
     },
   };
 
@@ -447,6 +469,10 @@ export default function App() {
               value={month}
               onChange={(e) => setMonth(e.target.value)}
             />
+            <button className="btn" onClick={() => setShowCsvImportModal(true)}>
+              <FileSpreadsheet size={16} />
+              <span>استيراد CSV</span>
+            </button>
             <button className="btn" onClick={handleExportCsv}>
               <Download size={16} />
               <span>تصدير CSV</span>
@@ -734,6 +760,9 @@ export default function App() {
                 txs={transactions.slice(0, 5)}
                 fmt={fmt}
                 onEdit={(t) => setEditTxTarget(t)}
+                onDuplicate={(t) =>
+                  setEditTxTarget({ ...t, id: 0, tx_date: TODAY })
+                }
                 onDelete={async (id) => {
                   if (!window.confirm("هل أنت متأكد من حذف هذه المعاملة؟ سيتم عكس أثرها على رصيد المحفظة.")) return;
                   await api.deleteTransaction(id);
@@ -777,6 +806,9 @@ export default function App() {
               txs={filteredTxs}
               fmt={fmt}
               onEdit={(t) => setEditTxTarget(t)}
+              onDuplicate={(t) =>
+                setEditTxTarget({ ...t, id: 0, tx_date: TODAY })
+              }
               onDelete={async (id) => {
                 if (!window.confirm("هل أنت متأكد من حذف هذه المعاملة؟ سيتم عكس أثرها على رصيد المحفظة.")) return;
                 await api.deleteTransaction(id);
@@ -887,7 +919,14 @@ export default function App() {
                               {r.active ? "نشط" : "متوقف"}
                             </button>
                           </td>
-                          <td>
+                          <td style={{ display: "flex", gap: 4 }}>
+                            <button
+                              className="btn-danger-ghost"
+                              title="تعديل"
+                              onClick={() => setEditRecurringTarget(r)}
+                            >
+                              <Pencil size={15} />
+                            </button>
                             <button
                               className="btn-danger-ghost"
                               onClick={async () => {
@@ -1092,6 +1131,13 @@ export default function App() {
                           <span>جدول الأقساط</span>
                         </button>
                         <button
+                          className="btn btn-sm"
+                          onClick={() => setEditLoanTarget(loan)}
+                        >
+                          <Pencil size={14} />
+                          <span>تعديل</span>
+                        </button>
+                        <button
                           className="btn btn-danger-ghost btn-sm"
                           onClick={async () => {
                             if (!window.confirm(`هل أنت متأكد من حذف سجل "${loan.person_or_entity}" وسجل دفعاته؟`)) return;
@@ -1188,7 +1234,11 @@ export default function App() {
         {/* BUDGETS */}
         {page === "budgets" && (
           <>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginBottom: 16 }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginBottom: 16, flexWrap: "wrap" }}>
+              <button className="btn" onClick={() => setShowCategoryModal(true)}>
+                <Tag size={16} />
+                <span>إدارة التصنيفات</span>
+              </button>
               <button
                 className="btn"
                 onClick={async () => {
@@ -1287,6 +1337,18 @@ export default function App() {
           </>
         )}
 
+        {/* REPORTS & DEBT PLANNER */}
+        {page === "reports" && (
+          <ReportsAndPlannerPage
+            month={month}
+            today={TODAY}
+            summary={summary}
+            transactions={transactions}
+            wallets={wallets}
+            fmt={fmt}
+          />
+        )}
+
         {/* SETTINGS & ABOUT */}
         {page === "settings" && (
           <div className="grid-equal">
@@ -1329,9 +1391,26 @@ export default function App() {
                     <option value="€">يورو (€)</option>
                   </select>
                 </div>
-                <button type="submit" className="btn btn-primary">
-                  حفظ الإعدادات
-                </button>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button type="submit" className="btn btn-primary">
+                    حفظ الإعدادات
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setShowCategoryModal(true)}
+                  >
+                    <Tag size={15} />
+                    <span>إدارة التصنيفات</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setShowOnboarding(true)}
+                  >
+                    معالج الإعداد الأول
+                  </button>
+                </div>
               </form>
             </div>
 
@@ -1471,7 +1550,7 @@ export default function App() {
             <div className="card">
               <div className="card-header">
                 <div className="card-title">حول التطبيق والحقوق والتواصل</div>
-                <span className="badge badge-income">v1.1.1</span>
+                <span className="badge badge-income">v1.3.0</span>
               </div>
               <p style={{ fontSize: "0.9rem", color: "var(--text-muted)", marginBottom: 14 }}>
                 تطبيق <strong>ميزانيتي</strong> لإدارة المصاريف الشخصية والقروض والمديونية،
@@ -1552,19 +1631,20 @@ export default function App() {
       {(showTxModal || editTxTarget) && (
         <AddTransactionModal
           wallets={wallets}
-          categories={categories}
+          categories={categories.filter((c) => !c.archived)}
           initial={editTxTarget || undefined}
           onClose={() => {
             setShowTxModal(false);
             setEditTxTarget(null);
           }}
           onSave={async (data) => {
-            if (editTxTarget) {
+            if (editTxTarget && editTxTarget.id > 0) {
               await api.updateTransaction(editTxTarget.id, data);
               setEditTxTarget(null);
             } else {
               await api.createTransaction(data);
               setShowTxModal(false);
+              setEditTxTarget(null);
             }
             refreshAll();
           }}
@@ -1591,12 +1671,21 @@ export default function App() {
         />
       )}
 
-      {showLoanModal && (
+      {(showLoanModal || editLoanTarget) && (
         <AddLoanModal
-          onClose={() => setShowLoanModal(false)}
-          onSave={async (data) => {
-            await api.createLoan(data);
+          initial={editLoanTarget || undefined}
+          onClose={() => {
             setShowLoanModal(false);
+            setEditLoanTarget(null);
+          }}
+          onSave={async (data) => {
+            if (editLoanTarget) {
+              await api.updateLoan(editLoanTarget.id, data);
+              setEditLoanTarget(null);
+            } else {
+              await api.createLoan(data);
+              setShowLoanModal(false);
+            }
             refreshAll();
           }}
         />
@@ -1660,7 +1749,7 @@ export default function App() {
 
       {showBudgetModal && (
         <AddBudgetModal
-          categories={categories.filter((c) => c.kind === "expense")}
+          categories={categories.filter((c) => !c.archived && c.kind === "expense")}
           month={month}
           onClose={() => setShowBudgetModal(false)}
           onSave={async (data) => {
@@ -1671,16 +1760,59 @@ export default function App() {
         />
       )}
 
-      {showRecurringModal && (
+      {(showRecurringModal || editRecurringTarget) && (
         <AddRecurringModal
           wallets={wallets}
-          categories={categories}
-          onClose={() => setShowRecurringModal(false)}
-          onSave={async (data) => {
-            await api.createRecurring(data);
+          categories={categories.filter((c) => !c.archived)}
+          initial={editRecurringTarget || undefined}
+          onClose={() => {
             setShowRecurringModal(false);
+            setEditRecurringTarget(null);
+          }}
+          onSave={async (data) => {
+            if (editRecurringTarget) {
+              await api.updateRecurring(editRecurringTarget.id, data);
+              setEditRecurringTarget(null);
+            } else {
+              await api.createRecurring(data);
+              setShowRecurringModal(false);
+            }
             refreshAll();
           }}
+        />
+      )}
+
+      {showOnboarding && (
+        <OnboardingModal
+          settings={settings}
+          categories={categories}
+          today={TODAY}
+          onComplete={() => {
+            setShowOnboarding(false);
+            refreshAll();
+          }}
+          onSkip={async () => {
+            await api.updateSettings({ ...settings, onboarding_done: true });
+            setShowOnboarding(false);
+            refreshAll();
+          }}
+        />
+      )}
+
+      {showCsvImportModal && (
+        <CsvImportModal
+          wallets={wallets}
+          categories={categories}
+          onClose={() => setShowCsvImportModal(false)}
+          onImported={() => refreshAll()}
+        />
+      )}
+
+      {showCategoryModal && (
+        <CategoryManagerModal
+          categories={categories}
+          onClose={() => setShowCategoryModal(false)}
+          onChanged={() => refreshAll()}
         />
       )}
 
@@ -1698,28 +1830,34 @@ export default function App() {
 function AddRecurringModal({
   wallets,
   categories,
+  initial,
   onClose,
   onSave,
 }: {
   wallets: Wallet[];
   categories: Category[];
+  initial?: RecurringTransaction;
   onClose: () => void;
   onSave: (data: any) => void;
 }) {
-  const [txType, setTxType] = useState<"expense" | "income">("expense");
-  const [walletId, setWalletId] = useState<number>(wallets[0]?.id || 1);
+  const [txType, setTxType] = useState<"expense" | "income">(initial?.tx_type || "expense");
+  const [walletId, setWalletId] = useState<number>(initial?.wallet_id || wallets[0]?.id || 1);
   const filteredCats = categories.filter((c) => c.kind === txType);
-  const [categoryId, setCategoryId] = useState<number>(filteredCats[0]?.id || 1);
-  const [amount, setAmount] = useState("");
-  const [description, setDescription] = useState("");
-  const [frequency, setFrequency] = useState<"weekly" | "monthly" | "yearly">("monthly");
-  const [nextRunDate, setNextRunDate] = useState(TODAY);
+  const [categoryId, setCategoryId] = useState<number>(
+    initial?.category_id || filteredCats[0]?.id || 1
+  );
+  const [amount, setAmount] = useState(initial ? String(initial.amount) : "");
+  const [description, setDescription] = useState(initial?.description || "");
+  const [frequency, setFrequency] = useState<"weekly" | "monthly" | "yearly">(
+    initial?.frequency || "monthly"
+  );
+  const [nextRunDate, setNextRunDate] = useState(initial?.next_run_date || TODAY);
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h3>إضافة معاملة متكررة</h3>
+          <h3>{initial ? "تعديل المعاملة المتكررة" : "إضافة معاملة متكررة"}</h3>
           <button className="btn-danger-ghost" onClick={onClose}>
             <X size={18} />
           </button>
@@ -1912,11 +2050,13 @@ function TransactionTable({
   txs,
   fmt,
   onEdit,
+  onDuplicate,
   onDelete,
 }: {
   txs: Transaction[];
   fmt: (n: number) => string;
   onEdit: (tx: Transaction) => void;
+  onDuplicate: (tx: Transaction) => void;
   onDelete: (id: number) => void;
 }) {
   if (txs.length === 0) {
@@ -1978,6 +2118,9 @@ function TransactionTable({
                 {fmt(t.amount)}
               </td>
               <td style={{ display: "flex", gap: 4 }}>
+                <button className="btn-danger-ghost" title="نسخ" onClick={() => onDuplicate(t)}>
+                  <Copy size={14} />
+                </button>
                 <button className="btn-danger-ghost" title="تعديل" onClick={() => onEdit(t)}>
                   <Pencil size={15} />
                 </button>
@@ -2264,26 +2407,32 @@ function AddWalletModal({
 }
 
 function AddLoanModal({
+  initial,
   onClose,
   onSave,
 }: {
+  initial?: Loan;
   onClose: () => void;
   onSave: (data: any) => void;
 }) {
-  const [person, setPerson] = useState("");
-  const [direction, setDirection] = useState<"owed_by_me" | "owed_to_me">("owed_by_me");
-  const [principal, setPrincipal] = useState("");
-  const [interest, setInterest] = useState("0");
-  const [installments, setInstallments] = useState("1");
-  const [startDate, setStartDate] = useState(TODAY);
-  const [dueDate, setDueDate] = useState("2027-06-01");
-  const [notes, setNotes] = useState("");
+  const [person, setPerson] = useState(initial?.person_or_entity || "");
+  const [direction, setDirection] = useState<"owed_by_me" | "owed_to_me">(
+    initial?.direction || "owed_by_me"
+  );
+  const [principal, setPrincipal] = useState(initial ? String(initial.principal_amount) : "");
+  const [interest, setInterest] = useState(initial ? String(initial.interest_rate) : "0");
+  const [installments, setInstallments] = useState(
+    initial ? String(initial.installments_count) : "1"
+  );
+  const [startDate, setStartDate] = useState(initial?.start_date || TODAY);
+  const [dueDate, setDueDate] = useState(initial?.due_date || TODAY);
+  const [notes, setNotes] = useState(initial?.notes || "");
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h3>تسجيل قرض أو دين جديد</h3>
+          <h3>{initial ? "تعديل القرض / الدين" : "تسجيل قرض أو دين جديد"}</h3>
           <button className="btn-danger-ghost" onClick={onClose}>
             <X size={18} />
           </button>

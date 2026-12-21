@@ -4,9 +4,12 @@ import type {
   BudgetStatus,
   CashFlowForecast,
   Category,
+  CsvImportResult,
   DashboardSummary,
+  DebtPayoffPlan,
   Loan,
   LoanPayment,
+  NewCategory,
   NewLoan,
   NewLoanPayment,
   NewRecurringTransaction,
@@ -763,5 +766,172 @@ export const api = {
       safe_to_spend: total_balance + upcoming_30d_income - upcoming_30d_obligations,
       items,
     };
+  },
+  async createCategory(input: NewCategory): Promise<Category> {
+    if (isTauri()) return invoke("create_category", { input });
+    const s = getInitialDemoStore();
+    const c: Category = { id: ++s.nextId, ...input, archived: false };
+    s.categories.push(c);
+    saveDemoStore(s);
+    return c;
+  },
+  async updateCategory(id: number, input: NewCategory): Promise<Category> {
+    if (isTauri()) return invoke("update_category", { id, input });
+    const s = getInitialDemoStore();
+    const c = s.categories.find((x) => x.id === id);
+    if (!c) throw new Error("التصنيف غير موجود");
+    c.name = input.name;
+    c.kind = input.kind;
+    c.icon = input.icon;
+    c.color = input.color;
+    saveDemoStore(s);
+    return c;
+  },
+  async archiveCategory(id: number, archived: boolean): Promise<void> {
+    if (isTauri()) return invoke("archive_category", { id, archived });
+    const s = getInitialDemoStore();
+    const c = s.categories.find((x) => x.id === id);
+    if (c) c.archived = archived;
+    saveDemoStore(s);
+  },
+  async updateLoan(id: number, input: NewLoan): Promise<Loan> {
+    if (isTauri()) return invoke("update_loan", { id, input });
+    const s = getInitialDemoStore();
+    const l = s.loans.find((x) => x.id === id);
+    if (!l) throw new Error("السجل غير موجود");
+    l.person_or_entity = input.person_or_entity;
+    l.direction = input.direction;
+    l.principal_amount = input.principal_amount;
+    l.interest_rate = input.interest_rate;
+    l.total_amount = input.principal_amount * (1 + input.interest_rate / 100);
+    l.installments_count = Math.max(1, input.installments_count);
+    l.start_date = input.start_date;
+    l.due_date = input.due_date;
+    l.notes = input.notes;
+    l.status = l.paid_amount + 0.001 >= l.total_amount ? "paid" : "active";
+    saveDemoStore(s);
+    return l;
+  },
+  async updateRecurring(id: number, input: NewRecurringTransaction): Promise<RecurringTransaction> {
+    if (isTauri()) return invoke("update_recurring", { id, input });
+    const list = await this.listRecurring();
+    const s = getInitialDemoStore();
+    const r = list.find((x) => x.id === id);
+    if (!r) throw new Error("غير موجود");
+    const w = s.wallets.find((x) => x.id === input.wallet_id);
+    const c = s.categories.find((x) => x.id === input.category_id);
+    r.wallet_id = input.wallet_id;
+    r.wallet_name = w?.name || "";
+    r.category_id = input.category_id;
+    r.category_name = c?.name || "غير مصنف";
+    r.tx_type = input.tx_type;
+    r.amount = input.amount;
+    r.description = input.description;
+    r.frequency = input.frequency;
+    r.next_run_date = input.next_run_date;
+    localStorage.setItem("masarifi_demo_recurring", JSON.stringify(list));
+    return r;
+  },
+  async importTransactionsBatch(items: NewTransaction[]): Promise<CsvImportResult> {
+    if (isTauri()) return invoke("import_transactions_batch", { items });
+    const s = getInitialDemoStore();
+    const inserted_ids: number[] = [];
+    let skipped_duplicates = 0;
+    for (const item of items) {
+      const dup = s.transactions.some(
+        (t) =>
+          t.wallet_id === item.wallet_id &&
+          t.tx_date === item.tx_date &&
+          Math.abs(t.amount - item.amount) < 0.001 &&
+          t.description === item.description
+      );
+      if (dup) {
+        skipped_duplicates++;
+        continue;
+      }
+      const created = await this.createTransaction(item);
+      inserted_ids.push(created.id);
+    }
+    return { inserted_count: inserted_ids.length, skipped_duplicates, inserted_ids };
+  },
+  async undoImportBatch(ids: number[]): Promise<number> {
+    if (isTauri()) return invoke("undo_import_batch", { ids });
+    let count = 0;
+    for (const id of ids) {
+      await this.deleteTransaction(id);
+      count++;
+    }
+    return count;
+  },
+  async simulateDebtPayoff(
+    extraMonthly: number,
+    strategy: "avalanche" | "snowball",
+    today: string
+  ): Promise<DebtPayoffPlan> {
+    if (isTauri()) {
+      return invoke("simulate_debt_payoff", { extraMonthly, strategy, today });
+    }
+    const s = getInitialDemoStore();
+    const active = s.loans
+      .filter((l) => l.status === "active" && l.direction === "owed_by_me")
+      .map((l) => ({
+        id: l.id,
+        name: l.person_or_entity,
+        balance: Math.max(0, l.total_amount - l.paid_amount),
+        monthlyRate: l.interest_rate / 100 / 12,
+        minPayment: Math.max(1, l.total_amount / Math.max(1, l.installments_count)),
+        interestPaid: 0,
+        paidOffMonth: 0,
+      }))
+      .filter((l) => l.balance > 0.01);
+
+    if (strategy === "avalanche") {
+      active.sort((a, b) => b.monthlyRate - a.monthlyRate);
+    } else {
+      active.sort((a, b) => a.balance - b.balance);
+    }
+
+    let month = 0;
+    while (active.some((l) => l.balance > 0.01) && month < 360) {
+      month++;
+      let extra = Math.max(0, extraMonthly);
+      for (const l of active) {
+        if (l.balance <= 0.01) continue;
+        const interest = l.balance * l.monthlyRate;
+        l.balance += interest;
+        l.interestPaid += interest;
+        const pay = Math.min(l.minPayment, l.balance);
+        l.balance -= pay;
+        if (l.balance <= 0.01) {
+          l.balance = 0;
+          l.paidOffMonth = month;
+        }
+      }
+      for (const l of active) {
+        if (l.balance <= 0.01 || extra <= 0.01) continue;
+        const pay = Math.min(extra, l.balance);
+        l.balance -= pay;
+        extra -= pay;
+        if (l.balance <= 0.01) {
+          l.balance = 0;
+          l.paidOffMonth = month;
+        }
+      }
+    }
+
+    let total_interest = 0;
+    const items = active.map((l) => {
+      total_interest += l.interestPaid;
+      const d = new Date(today + "T00:00:00");
+      d.setMonth(d.getMonth() + Math.max(1, l.paidOffMonth));
+      return {
+        loan_id: l.id,
+        person_or_entity: l.name,
+        months_to_payoff: l.paidOffMonth,
+        total_interest_paid: l.interestPaid,
+        payoff_date: d.toISOString().slice(0, 10),
+      };
+    });
+    return { strategy, extra_monthly: extraMonthly, total_months: month, total_interest, items };
   },
 };

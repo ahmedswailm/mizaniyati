@@ -33,6 +33,16 @@ pub struct Category {
     pub kind: String, // "expense" | "income"
     pub icon: String,
     pub color: String,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewCategory {
+    pub name: String,
+    pub kind: String,
+    pub icon: String,
+    pub color: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,6 +178,33 @@ pub struct DashboardSummary {
 pub struct AppSettings {
     pub currency: String,
     pub user_name: String,
+    #[serde(default)]
+    pub onboarding_done: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CsvImportResult {
+    pub inserted_count: usize,
+    pub skipped_duplicates: usize,
+    pub inserted_ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DebtPayoffItem {
+    pub loan_id: i64,
+    pub person_or_entity: String,
+    pub months_to_payoff: i64,
+    pub total_interest_paid: f64,
+    pub payoff_date: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DebtPayoffPlan {
+    pub strategy: String, // "avalanche" | "snowball"
+    pub extra_monthly: f64,
+    pub total_months: i64,
+    pub total_interest: f64,
+    pub items: Vec<DebtPayoffItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -370,6 +407,30 @@ fn setup_schema(conn: &Connection) -> SqlResult<()> {
         }
         conn.execute("PRAGMA user_version = 1", [])?;
     }
+    if user_version < 2 {
+        let has_arch: bool = conn
+            .prepare("PRAGMA table_info(categories)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|c| c == "archived");
+        if !has_arch {
+            conn.execute(
+                "ALTER TABLE categories ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        // Existing users upgrading from v1.2.x skip onboarding automatically
+        let tx_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
+            .unwrap_or(0);
+        if tx_count > 0 {
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES ('onboarding_done', 'true')",
+                [],
+            )?;
+        }
+        conn.execute("PRAGMA user_version = 2", [])?;
+    }
     Ok(())
 }
 
@@ -378,7 +439,7 @@ fn seed_defaults(conn: &Connection) -> SqlResult<()> {
         conn.query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0))?;
     if settings_count == 0 {
         conn.execute(
-            "INSERT INTO settings (key, value) VALUES ('currency', 'ج.م'), ('user_name', 'مستخدم')",
+            "INSERT INTO settings (key, value) VALUES ('currency', 'ج.م'), ('user_name', ''), ('onboarding_done', 'false')",
             [],
         )?;
     }
@@ -443,10 +504,19 @@ pub fn get_settings(conn: &Connection) -> SqlResult<AppSettings> {
             [],
             |r| r.get(0),
         )
-        .unwrap_or_else(|_| "مستخدم".to_string());
+        .unwrap_or_default();
+    let onboarding_done: bool = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'onboarding_done'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .map(|v| v == "true")
+        .unwrap_or(false);
     Ok(AppSettings {
         currency,
         user_name,
+        onboarding_done,
     })
 }
 
@@ -458,6 +528,10 @@ pub fn update_settings(conn: &Connection, settings: AppSettings) -> SqlResult<Ap
     conn.execute(
         "INSERT OR REPLACE INTO settings (key, value) VALUES ('user_name', ?1)",
         params![settings.user_name],
+    )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('onboarding_done', ?1)",
+        params![if settings.onboarding_done { "true" } else { "false" }],
     )?;
     get_settings(conn)
 }
@@ -552,18 +626,83 @@ pub fn delete_wallet(conn: &Connection, id: i64) -> SqlResult<()> {
 // --- Categories ---
 pub fn list_categories(conn: &Connection) -> SqlResult<Vec<Category>> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, kind, icon, color FROM categories ORDER BY kind ASC, id ASC",
+        "SELECT id, name, kind, icon, color, archived FROM categories ORDER BY archived ASC, kind ASC, id ASC",
     )?;
     let rows = stmt.query_map([], |row| {
+        let arch: i64 = row.get(5)?;
         Ok(Category {
             id: row.get(0)?,
             name: row.get(1)?,
             kind: row.get(2)?,
             icon: row.get(3)?,
             color: row.get(4)?,
+            archived: arch != 0,
         })
     })?;
     rows.collect()
+}
+
+pub fn create_category(conn: &Connection, input: NewCategory) -> SqlResult<Category> {
+    if input.name.trim().is_empty() {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "اسم التصنيف مطلوب".into(),
+        ));
+    }
+    conn.execute(
+        "INSERT INTO categories (name, kind, icon, color, archived) VALUES (?1, ?2, ?3, ?4, 0)",
+        params![input.name.trim(), input.kind, input.icon, input.color],
+    )?;
+    let id = conn.last_insert_rowid();
+    conn.query_row(
+        "SELECT id, name, kind, icon, color, archived FROM categories WHERE id = ?1",
+        params![id],
+        |row| {
+            let arch: i64 = row.get(5)?;
+            Ok(Category {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                kind: row.get(2)?,
+                icon: row.get(3)?,
+                color: row.get(4)?,
+                archived: arch != 0,
+            })
+        },
+    )
+}
+
+pub fn update_category(conn: &Connection, id: i64, input: NewCategory) -> SqlResult<Category> {
+    if input.name.trim().is_empty() {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "اسم التصنيف مطلوب".into(),
+        ));
+    }
+    conn.execute(
+        "UPDATE categories SET name = ?1, kind = ?2, icon = ?3, color = ?4 WHERE id = ?5",
+        params![input.name.trim(), input.kind, input.icon, input.color, id],
+    )?;
+    conn.query_row(
+        "SELECT id, name, kind, icon, color, archived FROM categories WHERE id = ?1",
+        params![id],
+        |row| {
+            let arch: i64 = row.get(5)?;
+            Ok(Category {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                kind: row.get(2)?,
+                icon: row.get(3)?,
+                color: row.get(4)?,
+                archived: arch != 0,
+            })
+        },
+    )
+}
+
+pub fn archive_category(conn: &Connection, id: i64, archived: bool) -> SqlResult<()> {
+    conn.execute(
+        "UPDATE categories SET archived = ?1 WHERE id = ?2",
+        params![if archived { 1 } else { 0 }, id],
+    )?;
+    Ok(())
 }
 
 // --- Transactions ---
@@ -894,6 +1033,57 @@ pub fn create_loan(conn: &Connection, input: NewLoan) -> SqlResult<Loan> {
         ],
     )?;
     let id = conn.last_insert_rowid();
+    conn.query_row(
+        "SELECT id, person_or_entity, direction, principal_amount, interest_rate, total_amount, paid_amount, installments_count, start_date, due_date, status, notes, created_at FROM loans WHERE id = ?1",
+        params![id],
+        |row| {
+            Ok(Loan {
+                id: row.get(0)?,
+                person_or_entity: row.get(1)?,
+                direction: row.get(2)?,
+                principal_amount: row.get(3)?,
+                interest_rate: row.get(4)?,
+                total_amount: row.get(5)?,
+                paid_amount: row.get(6)?,
+                installments_count: row.get(7)?,
+                start_date: row.get(8)?,
+                due_date: row.get(9)?,
+                status: row.get(10)?,
+                notes: row.get(11)?,
+                created_at: row.get(12)?,
+            })
+        },
+    )
+}
+
+pub fn update_loan(conn: &Connection, id: i64, input: NewLoan) -> SqlResult<Loan> {
+    let paid_amount: f64 = conn.query_row(
+        "SELECT paid_amount FROM loans WHERE id = ?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    let total_amount = input.principal_amount * (1.0 + input.interest_rate / 100.0);
+    let status = if paid_amount + 0.001 >= total_amount {
+        "paid"
+    } else {
+        "active"
+    };
+    conn.execute(
+        "UPDATE loans SET person_or_entity = ?1, direction = ?2, principal_amount = ?3, interest_rate = ?4, total_amount = ?5, installments_count = ?6, start_date = ?7, due_date = ?8, status = ?9, notes = ?10 WHERE id = ?11",
+        params![
+            input.person_or_entity,
+            input.direction,
+            input.principal_amount,
+            input.interest_rate,
+            total_amount,
+            input.installments_count.max(1),
+            input.start_date,
+            input.due_date,
+            status,
+            input.notes,
+            id
+        ],
+    )?;
     conn.query_row(
         "SELECT id, person_or_entity, direction, principal_amount, interest_rate, total_amount, paid_amount, installments_count, start_date, due_date, status, notes, created_at FROM loans WHERE id = ?1",
         params![id],
@@ -1503,6 +1693,31 @@ pub fn create_recurring(
         .ok_or(rusqlite::Error::QueryReturnedNoRows)
 }
 
+pub fn update_recurring(
+    conn: &Connection,
+    id: i64,
+    input: NewRecurringTransaction,
+) -> SqlResult<RecurringTransaction> {
+    conn.execute(
+        "UPDATE recurring_transactions SET wallet_id = ?1, category_id = ?2, tx_type = ?3, amount = ?4, description = ?5, frequency = ?6, next_run_date = ?7 WHERE id = ?8",
+        params![
+            input.wallet_id,
+            input.category_id,
+            input.tx_type,
+            input.amount,
+            input.description,
+            input.frequency,
+            input.next_run_date,
+            id
+        ],
+    )?;
+    let items = list_recurring(conn)?;
+    items
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)
+}
+
 pub fn toggle_recurring(conn: &Connection, id: i64, active: bool) -> SqlResult<()> {
     conn.execute(
         "UPDATE recurring_transactions SET active = ?1 WHERE id = ?2",
@@ -1569,6 +1784,198 @@ pub fn process_due_recurring(conn: &mut Connection, today: &str) -> SqlResult<us
     Ok(count)
 }
 
+// --- CSV Batch Import & Undo ---
+pub fn import_transactions_batch(
+    conn: &mut Connection,
+    items: Vec<NewTransaction>,
+) -> SqlResult<CsvImportResult> {
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let tx = conn.transaction()?;
+    let mut inserted_ids = Vec::new();
+    let mut skipped_duplicates = 0;
+
+    for item in items {
+        if item.amount <= 0.0 {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "المبلغ يجب أن يكون أكبر من صفر".into(),
+            ));
+        }
+        let exists: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM transactions WHERE wallet_id = ?1 AND tx_date = ?2 AND ABS(amount - ?3) < 0.001 AND description = ?4",
+            params![item.wallet_id, item.tx_date, item.amount, item.description],
+            |r| r.get(0),
+        )?;
+        if exists > 0 {
+            skipped_duplicates += 1;
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO transactions (wallet_id, to_wallet_id, category_id, tx_type, amount, description, tx_date, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                item.wallet_id,
+                item.to_wallet_id,
+                item.category_id,
+                item.tx_type,
+                item.amount,
+                item.description,
+                item.tx_date,
+                now
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        inserted_ids.push(id);
+
+        match item.tx_type.as_str() {
+            "expense" => {
+                tx.execute(
+                    "UPDATE wallets SET balance = balance - ?1 WHERE id = ?2",
+                    params![item.amount, item.wallet_id],
+                )?;
+            }
+            "income" => {
+                tx.execute(
+                    "UPDATE wallets SET balance = balance + ?1 WHERE id = ?2",
+                    params![item.amount, item.wallet_id],
+                )?;
+            }
+            _ => {}
+        }
+    }
+    tx.commit()?;
+    Ok(CsvImportResult {
+        inserted_count: inserted_ids.len(),
+        skipped_duplicates,
+        inserted_ids,
+    })
+}
+
+pub fn undo_import_batch(conn: &mut Connection, ids: Vec<i64>) -> SqlResult<usize> {
+    let mut removed = 0;
+    for id in ids {
+        if delete_transaction(conn, id).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+// --- Debt Payoff Simulator (Read-Only) ---
+pub fn simulate_debt_payoff(
+    conn: &Connection,
+    extra_monthly: f64,
+    strategy: &str,
+    today: &str,
+) -> SqlResult<DebtPayoffPlan> {
+    use chrono::Datelike;
+    let loans = list_loans(conn)?;
+    struct SimLoan {
+        id: i64,
+        name: String,
+        balance: f64,
+        monthly_rate: f64,
+        min_payment: f64,
+        interest_paid: f64,
+        paid_off_month: i64,
+    }
+    let mut active: Vec<SimLoan> = loans
+        .into_iter()
+        .filter(|l| l.status == "active" && l.direction == "owed_by_me")
+        .filter_map(|l| {
+            let rem = (l.total_amount - l.paid_amount).max(0.0);
+            if rem <= 0.01 {
+                return None;
+            }
+            let min_p = (l.total_amount / (l.installments_count.max(1) as f64)).max(1.0);
+            Some(SimLoan {
+                id: l.id,
+                name: l.person_or_entity,
+                balance: rem,
+                monthly_rate: (l.interest_rate / 100.0) / 12.0,
+                min_payment: min_p,
+                interest_paid: 0.0,
+                paid_off_month: 0,
+            })
+        })
+        .collect();
+
+    if strategy == "avalanche" {
+        active.sort_by(|a, b| b.monthly_rate.partial_cmp(&a.monthly_rate).unwrap_or(std::cmp::Ordering::Equal));
+    } else {
+        active.sort_by(|a, b| a.balance.partial_cmp(&b.balance).unwrap_or(std::cmp::Ordering::Equal));
+    }
+
+    let mut month: i64 = 0;
+    while active.iter().any(|l| l.balance > 0.01) && month < 360 {
+        month += 1;
+        let mut extra = extra_monthly.max(0.0);
+        // Apply monthly interest + minimum payments
+        for l in &mut active {
+            if l.balance <= 0.01 {
+                continue;
+            }
+            let interest = l.balance * l.monthly_rate;
+            l.balance += interest;
+            l.interest_paid += interest;
+            let pay = l.min_payment.min(l.balance);
+            l.balance -= pay;
+            if l.balance <= 0.01 {
+                l.balance = 0.0;
+                l.paid_off_month = month;
+            }
+        }
+        // Apply extra payment in strategy order
+        for l in &mut active {
+            if l.balance <= 0.01 || extra <= 0.01 {
+                continue;
+            }
+            let pay = extra.min(l.balance);
+            l.balance -= pay;
+            extra -= pay;
+            if l.balance <= 0.01 {
+                l.balance = 0.0;
+                l.paid_off_month = month;
+            }
+        }
+    }
+
+    let base_date = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d")
+        .unwrap_or_else(|_| Local::now().date_naive());
+    let mut total_interest = 0.0;
+    let items = active
+        .into_iter()
+        .map(|l| {
+            total_interest += l.interest_paid;
+            let m_add = l.paid_off_month.max(1);
+            let mut y = base_date.year();
+            let mut m = base_date.month() as i32 + (m_add as i32);
+            while m > 12 {
+                m -= 12;
+                y += 1;
+            }
+            let p_date = chrono::NaiveDate::from_ymd_opt(y, m as u32, base_date.day().min(28))
+                .unwrap_or(base_date)
+                .format("%Y-%m-%d")
+                .to_string();
+            DebtPayoffItem {
+                loan_id: l.id,
+                person_or_entity: l.name,
+                months_to_payoff: l.paid_off_month,
+                total_interest_paid: l.interest_paid,
+                payoff_date: p_date,
+            }
+        })
+        .collect();
+
+    Ok(DebtPayoffPlan {
+        strategy: strategy.to_string(),
+        extra_monthly,
+        total_months: month,
+        total_interest,
+        items,
+    })
+}
+
 // --- Backup & Restore ---
 pub fn export_backup_json(conn: &Connection) -> SqlResult<String> {
     let mut lp_stmt = conn.prepare(
@@ -1608,7 +2015,7 @@ pub fn export_backup_json(conn: &Connection) -> SqlResult<String> {
         .collect::<SqlResult<Vec<_>>>()?;
 
     let payload = BackupPayload {
-        version: "1.1.1".to_string(),
+        version: "1.3.0".to_string(),
         exported_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         settings: get_settings(conn)?,
         wallets: list_wallets(conn)?,
@@ -1627,7 +2034,10 @@ pub fn import_backup_json(conn: &mut Connection, json_str: &str) -> SqlResult<()
     let payload: BackupPayload = serde_json::from_str(json_str)
         .map_err(|e| rusqlite::Error::InvalidParameterName(e.to_string()))?;
 
-    if payload.version != "1.1.0" && payload.version != "1.1.1" {
+    if !matches!(
+        payload.version.as_str(),
+        "1.1.0" | "1.1.1" | "1.2.0" | "1.3.0"
+    ) {
         return Err(rusqlite::Error::InvalidParameterName(
             "إصدار النسخة الاحتياطية غير مدعوم".into(),
         ));
@@ -1647,14 +2057,18 @@ pub fn import_backup_json(conn: &mut Connection, json_str: &str) -> SqlResult<()
     )?;
 
     tx.execute(
-        "INSERT OR REPLACE INTO settings (key, value) VALUES ('currency', ?1), ('user_name', ?2)",
-        params![payload.settings.currency, payload.settings.user_name],
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('currency', ?1), ('user_name', ?2), ('onboarding_done', ?3)",
+        params![
+            payload.settings.currency,
+            payload.settings.user_name,
+            if payload.settings.onboarding_done { "true" } else { "false" }
+        ],
     )?;
 
     for c in payload.categories {
         tx.execute(
-            "INSERT INTO categories (id, name, kind, icon, color) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![c.id, c.name, c.kind, c.icon, c.color],
+            "INSERT INTO categories (id, name, kind, icon, color, archived) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![c.id, c.name, c.kind, c.icon, c.color, if c.archived { 1 } else { 0 }],
         )?;
     }
 
@@ -2098,5 +2512,108 @@ mod tests {
         .unwrap();
         let copied = copy_budgets_from_month(&conn, "2026-12", "2027-01").unwrap();
         assert_eq!(copied.len(), 1);
+    }
+
+    #[test]
+    fn test_v130_features() {
+        let mut conn = init_in_memory().unwrap();
+        assert!(!get_settings(&conn).unwrap().onboarding_done);
+
+        // 1. Category CRUD & archive
+        let cat = create_category(
+            &conn,
+            NewCategory {
+                name: "اشتراكات سحابية".into(),
+                kind: "expense".into(),
+                icon: "cloud".into(),
+                color: "#0ea5e9".into(),
+            },
+        )
+        .unwrap();
+        let updated_cat = update_category(
+            &conn,
+            cat.id,
+            NewCategory {
+                name: "اشتراكات رقمية".into(),
+                kind: "expense".into(),
+                icon: "cloud".into(),
+                color: "#0ea5e9".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(updated_cat.name, "اشتراكات رقمية");
+        archive_category(&conn, cat.id, true).unwrap();
+        assert!(list_categories(&conn).unwrap().iter().find(|c| c.id == cat.id).unwrap().archived);
+
+        // 2. CSV batch import (duplicate detection + undo)
+        let wallets = list_wallets(&conn).unwrap();
+        let cash_id = wallets[0].id;
+        let batch = vec![
+            NewTransaction {
+                wallet_id: cash_id,
+                to_wallet_id: None,
+                category_id: Some(1),
+                tx_type: "expense".into(),
+                amount: 250.0,
+                description: "غداء مستورد".into(),
+                tx_date: "2026-12-10".into(),
+            },
+            NewTransaction {
+                wallet_id: cash_id,
+                to_wallet_id: None,
+                category_id: Some(1),
+                tx_type: "expense".into(),
+                amount: 250.0,
+                description: "غداء مستورد".into(),
+                tx_date: "2026-12-10".into(),
+            },
+        ];
+        // Second identical row in same batch or re-import
+        let res1 = import_transactions_batch(&mut conn, vec![batch[0].clone()]).unwrap();
+        assert_eq!(res1.inserted_count, 1);
+        let res2 = import_transactions_batch(&mut conn, vec![batch[0].clone()]).unwrap();
+        assert_eq!(res2.inserted_count, 0);
+        assert_eq!(res2.skipped_duplicates, 1);
+
+        let undone = undo_import_batch(&mut conn, res1.inserted_ids).unwrap();
+        assert_eq!(undone, 1);
+        assert!((list_wallets(&conn).unwrap()[0].balance - 0.0).abs() < 1e-6);
+
+        // 3. Loan edit & Debt payoff simulation (read-only)
+        let loan = create_loan(
+            &conn,
+            NewLoan {
+                person_or_entity: "بنك A".into(),
+                direction: "owed_by_me".into(),
+                principal_amount: 10000.0,
+                interest_rate: 12.0,
+                installments_count: 10,
+                start_date: "2026-12-01".into(),
+                due_date: "2027-10-01".into(),
+                notes: "".into(),
+            },
+        )
+        .unwrap();
+        let edited = update_loan(
+            &conn,
+            loan.id,
+            NewLoan {
+                person_or_entity: "بنك A المعدل".into(),
+                direction: "owed_by_me".into(),
+                principal_amount: 12000.0,
+                interest_rate: 12.0,
+                installments_count: 12,
+                start_date: "2026-12-01".into(),
+                due_date: "2027-12-01".into(),
+                notes: "".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(edited.person_or_entity, "بنك A المعدل");
+
+        let plan_av = simulate_debt_payoff(&conn, 500.0, "avalanche", "2026-12-21").unwrap();
+        assert!(plan_av.total_months > 0 && plan_av.total_months <= 12);
+        // Ensure simulation did not mutate loan
+        assert!((list_loans(&conn).unwrap()[0].paid_amount - 0.0).abs() < 1e-6);
     }
 }

@@ -1,9 +1,10 @@
 use masarifi_core as db;
 
 use db::{
-    AppSettings, AppState, BudgetStatus, CashFlowForecast, Category, DashboardSummary, Loan,
-    LoanPayment, NewLoan, NewLoanPayment, NewRecurringTransaction, NewTransaction, NewWallet,
-    RecurringTransaction, Transaction, UpsertBudget, Wallet,
+    AppSettings, AppState, BudgetStatus, CashFlowForecast, Category, CsvImportResult,
+    DashboardSummary, DebtPayoffPlan, Loan, LoanPayment, NewCategory, NewLoan, NewLoanPayment,
+    NewRecurringTransaction, NewTransaction, NewWallet, RecurringTransaction, Transaction,
+    UpsertBudget, Wallet,
 };
 use std::sync::Mutex;
 use tauri::Manager;
@@ -220,6 +221,54 @@ fn get_cash_flow_forecast(state: tauri::State<AppState>, today: String) -> Resul
     db::get_cash_flow_forecast(&conn, &today).map_err(map_err)
 }
 
+#[tauri::command]
+fn create_category(state: tauri::State<AppState>, input: NewCategory) -> Result<Category, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::create_category(&conn, input).map_err(map_err)
+}
+
+#[tauri::command]
+fn update_category(state: tauri::State<AppState>, id: i64, input: NewCategory) -> Result<Category, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::update_category(&conn, id, input).map_err(map_err)
+}
+
+#[tauri::command]
+fn archive_category(state: tauri::State<AppState>, id: i64, archived: bool) -> Result<(), String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::archive_category(&conn, id, archived).map_err(map_err)
+}
+
+#[tauri::command]
+fn update_loan(state: tauri::State<AppState>, id: i64, input: NewLoan) -> Result<Loan, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::update_loan(&conn, id, input).map_err(map_err)
+}
+
+#[tauri::command]
+fn update_recurring(state: tauri::State<AppState>, id: i64, input: NewRecurringTransaction) -> Result<RecurringTransaction, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::update_recurring(&conn, id, input).map_err(map_err)
+}
+
+#[tauri::command]
+fn import_transactions_batch(state: tauri::State<AppState>, items: Vec<NewTransaction>) -> Result<CsvImportResult, String> {
+    let mut conn = state.db.lock().map_err(map_err)?;
+    db::import_transactions_batch(&mut conn, items).map_err(map_err)
+}
+
+#[tauri::command]
+fn undo_import_batch(state: tauri::State<AppState>, ids: Vec<i64>) -> Result<usize, String> {
+    let mut conn = state.db.lock().map_err(map_err)?;
+    db::undo_import_batch(&mut conn, ids).map_err(map_err)
+}
+
+#[tauri::command]
+fn simulate_debt_payoff(state: tauri::State<AppState>, extra_monthly: f64, strategy: String, today: String) -> Result<DebtPayoffPlan, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::simulate_debt_payoff(&conn, extra_monthly, &strategy, &today).map_err(map_err)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -244,15 +293,22 @@ pub fn run() {
             update_wallet,
             delete_wallet,
             list_categories,
+            create_category,
+            update_category,
+            archive_category,
             list_transactions,
             create_transaction,
             update_transaction,
             delete_transaction,
+            import_transactions_batch,
+            undo_import_batch,
             list_loans,
             create_loan,
+            update_loan,
             delete_loan,
             list_loan_payments,
             record_loan_payment,
+            simulate_debt_payoff,
             list_budgets,
             upsert_budget,
             delete_budget,
@@ -266,6 +322,7 @@ pub fn run() {
             verify_pin,
             list_recurring,
             create_recurring,
+            update_recurring,
             toggle_recurring,
             delete_recurring,
             process_due_recurring,
