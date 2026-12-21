@@ -25,5 +25,14 @@ npm run tauri dev
 npm run tauri build
 ```
 
+## 👨‍💻 المطور والتواصل (Contact)
+- **GitHub:** [ahmedswailm](https://github.com/ahmedswailm)
+- **Facebook:** [Ahmed Swailm](https://www.facebook.com/share/1JWXoARxr1/)
+- **Instagram:** [@ahmedswailm](https://www.instagram.com/ahmedswailm?dmpr=NXU2MDR2dzhvMjk2)
+- **X (Twitter):** [@Ahmed_Swailm](https://x.com/Ahmed_Swailm)
+
+## 📄 الحقوق والترخيص (License)
+هذا المشروع مرخص تحت رخصة **MIT** — جميع الحقوق محفوظة © 2026 **Ahmed Swailm**. راجع ملف [LICENSE](./LICENSE) للتفاصيل.
+
 ---
 **الكلمات المفتاحية:** إدارة المصاريف الشخصية، برنامج حسابات، تتبع القروض والأقساط، إدارة الديون، الميزانية الشهرية، تطبيق مصاريف ويندوز، Rust، Tauri، SQLite، Personal Finance، Expense Tracker، Debt Manager، Loan Tracker، Budget App، Arabic RTL Desktop App.

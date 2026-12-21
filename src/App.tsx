@@ -839,51 +839,121 @@ export default function App() {
           </>
         )}
 
-        {/* SETTINGS */}
+        {/* SETTINGS & ABOUT */}
         {page === "settings" && (
-          <div className="card" style={{ maxWidth: 520 }}>
-            <div className="card-header">
-              <div className="card-title">تفضيلات الحساب</div>
+          <div className="grid-equal">
+            <div className="card">
+              <div className="card-header">
+                <div className="card-title">تفضيلات الحساب</div>
+              </div>
+              <form
+                className="form-grid"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  await api.updateSettings(settings);
+                  refreshAll();
+                }}
+              >
+                <div className="field">
+                  <label>الاسم</label>
+                  <input
+                    className="input"
+                    value={settings.user_name}
+                    onChange={(e) =>
+                      setSettings({ ...settings, user_name: e.target.value })
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label>العملة الأساسية</label>
+                  <select
+                    className="select"
+                    value={settings.currency}
+                    onChange={(e) =>
+                      setSettings({ ...settings, currency: e.target.value })
+                    }
+                  >
+                    <option value="ج.م">جنيه مصري (ج.م)</option>
+                    <option value="ر.س">ريال سعودي (ر.س)</option>
+                    <option value="د.إ">درهم إماراتي (د.إ)</option>
+                    <option value="د.ك">دينار كويتي (د.ك)</option>
+                    <option value="$">دولار أمريكي ($)</option>
+                    <option value="€">يورو (€)</option>
+                  </select>
+                </div>
+                <button type="submit" className="btn btn-primary">
+                  حفظ الإعدادات
+                </button>
+              </form>
             </div>
-            <form
-              className="form-grid"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                await api.updateSettings(settings);
-                refreshAll();
-              }}
-            >
-              <div className="field">
-                <label>الاسم</label>
-                <input
-                  className="input"
-                  value={settings.user_name}
-                  onChange={(e) =>
-                    setSettings({ ...settings, user_name: e.target.value })
-                  }
-                />
+
+            <div className="card">
+              <div className="card-header">
+                <div className="card-title">حول التطبيق والحقوق والتواصل</div>
+                <span className="badge badge-income">v1.0.0</span>
               </div>
-              <div className="field">
-                <label>العملة الأساسية</label>
-                <select
-                  className="select"
-                  value={settings.currency}
-                  onChange={(e) =>
-                    setSettings({ ...settings, currency: e.target.value })
-                  }
+              <p style={{ fontSize: "0.9rem", color: "var(--text-muted)", marginBottom: 14 }}>
+                تطبيق <strong>ميزانيتي</strong> لإدارة المصاريف الشخصية والقروض والمديونية،
+                مبني بتقنيات Rust و Tauri و SQLite.
+              </p>
+              <div
+                style={{
+                  padding: 12,
+                  borderRadius: 10,
+                  background: "var(--bg-elevated)",
+                  marginBottom: 16,
+                  fontSize: "0.85rem",
+                }}
+              >
+                <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                  حقوق النشر والترخيص (MIT License)
+                </div>
+                <div style={{ color: "var(--text-muted)" }}>
+                  جميع الحقوق محفوظة © 2026 Ahmed Swailm
+                </div>
+              </div>
+              <div style={{ fontSize: "0.84rem", fontWeight: 700, marginBottom: 10 }}>
+                تواصل مع المطور:
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <a
+                  className="btn btn-sm"
+                  href="https://github.com/ahmedswailm/mizaniyati"
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ textDecoration: "none" }}
                 >
-                  <option value="ج.م">جنيه مصري (ج.م)</option>
-                  <option value="ر.س">ريال سعودي (ر.س)</option>
-                  <option value="د.إ">درهم إماراتي (د.إ)</option>
-                  <option value="د.ك">دينار كويتي (د.ك)</option>
-                  <option value="$">دولار أمريكي ($)</option>
-                  <option value="€">يورو (€)</option>
-                </select>
+                  GitHub
+                </a>
+                <a
+                  className="btn btn-sm"
+                  href="https://www.facebook.com/share/1JWXoARxr1/"
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ textDecoration: "none" }}
+                >
+                  Facebook
+                </a>
+                <a
+                  className="btn btn-sm"
+                  href="https://www.instagram.com/ahmedswailm?dmpr=NXU2MDR2dzhvMjk2"
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ textDecoration: "none" }}
+                >
+                  Instagram
+                </a>
+                <a
+                  className="btn btn-sm"
+                  href="https://x.com/Ahmed_Swailm"
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ textDecoration: "none" }}
+                >
+                  X (Twitter)
+                </a>
               </div>
-              <button type="submit" className="btn btn-primary">
-                حفظ الإعدادات
-              </button>
-            </form>
+            </div>
           </div>
         )}
       </main>
