@@ -653,6 +653,11 @@ pub fn create_transaction(conn: &mut Connection, input: NewTransaction) -> SqlRe
             let to_id = input.to_wallet_id.ok_or_else(|| {
                 rusqlite::Error::InvalidParameterName("يجب تحديد المحفظة المحول إليها".into())
             })?;
+            if to_id == input.wallet_id {
+                return Err(rusqlite::Error::InvalidParameterName(
+                    "لا يمكن التحويل لنفس المحفظة".into(),
+                ));
+            }
             tx.execute(
                 "UPDATE wallets SET balance = balance - ?1 WHERE id = ?2",
                 params![input.amount, input.wallet_id],
@@ -667,8 +672,11 @@ pub fn create_transaction(conn: &mut Connection, input: NewTransaction) -> SqlRe
 
     tx.commit()?;
 
-    let mut items = list_transactions(conn, None)?;
-    Ok(items.into_iter().find(|t| t.id == tx_id).unwrap())
+    let items = list_transactions(conn, None)?;
+    items
+        .into_iter()
+        .find(|t| t.id == tx_id)
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)
 }
 
 pub fn delete_transaction(conn: &mut Connection, id: i64) -> SqlResult<()> {
@@ -801,6 +809,11 @@ pub fn update_transaction(
             let to_id = input.to_wallet_id.ok_or_else(|| {
                 rusqlite::Error::InvalidParameterName("يجب تحديد المحفظة المحول إليها".into())
             })?;
+            if to_id == input.wallet_id {
+                return Err(rusqlite::Error::InvalidParameterName(
+                    "لا يمكن التحويل لنفس المحفظة".into(),
+                ));
+            }
             tx.execute(
                 "UPDATE wallets SET balance = balance - ?1 WHERE id = ?2",
                 params![input.amount, input.wallet_id],
@@ -829,7 +842,10 @@ pub fn update_transaction(
     tx.commit()?;
 
     let items = list_transactions(conn, None)?;
-    Ok(items.into_iter().find(|t| t.id == id).unwrap())
+    items
+        .into_iter()
+        .find(|t| t.id == id)
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)
 }
 
 // --- Loans & Debts ---
@@ -943,6 +959,18 @@ pub fn record_loan_payment(conn: &mut Connection, input: NewLoanPayment) -> SqlR
         params![input.loan_id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
+
+    let remaining = (total_amount - paid_amount).max(0.0);
+    if remaining <= 0.001 {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "هذا القرض مسدد بالكامل بالفعل".into(),
+        ));
+    }
+    if input.amount > remaining + 0.01 {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "مبلغ السداد يتجاوز المتبقي على القرض".into(),
+        ));
+    }
 
     tx.execute(
         "INSERT INTO loan_payments (loan_id, wallet_id, amount, payment_date, notes, created_at)
@@ -1469,7 +1497,10 @@ pub fn create_recurring(
     )?;
     let id = conn.last_insert_rowid();
     let items = list_recurring(conn)?;
-    Ok(items.into_iter().find(|r| r.id == id).unwrap())
+    items
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)
 }
 
 pub fn toggle_recurring(conn: &Connection, id: i64, active: bool) -> SqlResult<()> {
@@ -1511,7 +1542,6 @@ fn advance_date(date_str: &str, frequency: &str) -> String {
 }
 
 pub fn process_due_recurring(conn: &mut Connection, today: &str) -> SqlResult<usize> {
-    use chrono::Datelike;
     let due: Vec<RecurringTransaction> = list_recurring(conn)?
         .into_iter()
         .filter(|r| r.active && r.next_run_date.as_str() <= today)
