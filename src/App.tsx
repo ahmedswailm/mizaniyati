@@ -53,7 +53,7 @@ function localIsoDate(d = new Date()): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-const APP_VERSION = "1.2.0";
+const APP_VERSION = "1.2.1";
 
 function isNewerVersion(remoteTag: string, current: string): boolean {
   const clean = (v: string) =>
@@ -182,7 +182,6 @@ export default function App() {
       } else {
         await api.processDueRecurring(TODAY);
         await refreshAll();
-        checkForUpdates(false);
       }
     })();
   }, []);

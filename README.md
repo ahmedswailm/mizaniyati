@@ -56,9 +56,12 @@ npm run tauri build
 - **Instagram:** [@ahmedswailm](https://www.instagram.com/ahmedswailm?dmpr=NXU2MDR2dzhvMjk2)
 - **X (Twitter):** [@Ahmed_Swailm](https://x.com/Ahmed_Swailm)
 
-## 🔐 سياسة التوقيع الرقمي (Code Signing Policy)
-Only binaries built by GitHub Actions from tagged releases of this public repository are submitted for signing. No locally built binaries are signed.
-- **Maintainer / Approver:** Ahmed Swailm (`@ahmedswailm`)
+## 🔐 سياسة التوقيع الرقمي والخصوصية (Code Signing & Privacy Policy)
+Only binaries built by GitHub Actions from tagged releases of this public repository are submitted for signing, and every release requires manual approval before signing. No locally built binaries are signed.
+- **Authors:** Ahmed Swailm (`@ahmedswailm`)
+- **Reviewers:** Ahmed Swailm (`@ahmedswailm`)
+- **Approvers:** Ahmed Swailm (`@ahmedswailm`)
+- **Privacy Policy:** راجع [PRIVACY.md](./PRIVACY.md)
 - **Attribution:** Free code signing provided by SignPath.io, certificate by SignPath Foundation.
 
 ## 📄 الحقوق والترخيص (License)

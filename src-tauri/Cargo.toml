@@ -1,6 +1,6 @@
 [package]
 name = "masarifi"
-version = "1.2.0"
+version = "1.2.1"
 description = "تطبيق مصاريفي لإدارة المصاريف الشخصية والقروض والمديونية"
 authors = ["Masarifi"]
 edition = "2021"
