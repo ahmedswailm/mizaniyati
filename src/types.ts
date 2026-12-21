@@ -144,3 +144,28 @@ export interface AppSettings {
   currency: string;
   user_name: string;
 }
+
+export interface RecurringTransaction {
+  id: number;
+  wallet_id: number;
+  wallet_name: string;
+  category_id: number | null;
+  category_name: string;
+  tx_type: "expense" | "income";
+  amount: number;
+  description: string;
+  frequency: "weekly" | "monthly" | "yearly";
+  next_run_date: string;
+  active: boolean;
+  created_at: string;
+}
+
+export interface NewRecurringTransaction {
+  wallet_id: number;
+  category_id: number | null;
+  tx_type: "expense" | "income";
+  amount: number;
+  description: string;
+  frequency: "weekly" | "monthly" | "yearly";
+  next_run_date: string;
+}

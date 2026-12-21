@@ -8,8 +8,10 @@ import type {
   LoanPayment,
   NewLoan,
   NewLoanPayment,
+  NewRecurringTransaction,
   NewTransaction,
   NewWallet,
+  RecurringTransaction,
   Transaction,
   UpsertBudget,
   Wallet,
@@ -456,5 +458,146 @@ export const api = {
       csv += `${t.tx_date},${typeAr},${t.wallet_name},${t.category_name},${t.amount.toFixed(2)},"${t.description.replace(/"/g, '""')}"\n`;
     }
     return csv;
+  },
+  async hasPin(): Promise<boolean> {
+    if (isTauri()) return invoke("has_pin");
+    return Boolean(localStorage.getItem("masarifi_demo_pin"));
+  },
+  async setPin(pin: string | null): Promise<void> {
+    if (isTauri()) return invoke("set_pin", { pin });
+    if (pin && pin.trim()) localStorage.setItem("masarifi_demo_pin", pin.trim());
+    else localStorage.removeItem("masarifi_demo_pin");
+  },
+  async verifyPin(pin: string): Promise<boolean> {
+    if (isTauri()) return invoke("verify_pin", { pin });
+    const stored = localStorage.getItem("masarifi_demo_pin");
+    return !stored || stored === pin.trim();
+  },
+  async listRecurring(): Promise<RecurringTransaction[]> {
+    if (isTauri()) return invoke("list_recurring");
+    const raw = localStorage.getItem("masarifi_demo_recurring");
+    if (raw) return JSON.parse(raw);
+    const seed: RecurringTransaction[] = [
+      {
+        id: 1,
+        wallet_id: 2,
+        wallet_name: "الحساب البنكي (CIB)",
+        category_id: 3,
+        category_name: "سكن وإيجار",
+        tx_type: "expense",
+        amount: 5500,
+        description: "إيجار الشقة الشهري",
+        frequency: "monthly",
+        next_run_date: "2027-01-01",
+        active: true,
+        created_at: "2026-12-01",
+      },
+      {
+        id: 2,
+        wallet_id: 3,
+        wallet_name: "فودافون كاش",
+        category_id: 4,
+        category_name: "فواتير وكهرباء",
+        tx_type: "expense",
+        amount: 350,
+        description: "باقة الإنترنت المنزلي",
+        frequency: "monthly",
+        next_run_date: "2027-01-05",
+        active: true,
+        created_at: "2026-12-05",
+      },
+    ];
+    localStorage.setItem("masarifi_demo_recurring", JSON.stringify(seed));
+    return seed;
+  },
+  async createRecurring(input: NewRecurringTransaction): Promise<RecurringTransaction> {
+    if (isTauri()) return invoke("create_recurring", { input });
+    const list = await this.listRecurring();
+    const s = getInitialDemoStore();
+    const w = s.wallets.find((x) => x.id === input.wallet_id);
+    const c = s.categories.find((x) => x.id === input.category_id);
+    const item: RecurringTransaction = {
+      id: Date.now(),
+      wallet_id: input.wallet_id,
+      wallet_name: w?.name || "",
+      category_id: input.category_id,
+      category_name: c?.name || "غير مصنف",
+      tx_type: input.tx_type,
+      amount: input.amount,
+      description: input.description,
+      frequency: input.frequency,
+      next_run_date: input.next_run_date,
+      active: true,
+      created_at: new Date().toISOString().slice(0, 10),
+    };
+    list.push(item);
+    localStorage.setItem("masarifi_demo_recurring", JSON.stringify(list));
+    return item;
+  },
+  async toggleRecurring(id: number, active: boolean): Promise<void> {
+    if (isTauri()) return invoke("toggle_recurring", { id, active });
+    const list = await this.listRecurring();
+    const item = list.find((r) => r.id === id);
+    if (item) item.active = active;
+    localStorage.setItem("masarifi_demo_recurring", JSON.stringify(list));
+  },
+  async deleteRecurring(id: number): Promise<void> {
+    if (isTauri()) return invoke("delete_recurring", { id });
+    const list = (await this.listRecurring()).filter((r) => r.id !== id);
+    localStorage.setItem("masarifi_demo_recurring", JSON.stringify(list));
+  },
+  async processDueRecurring(today: string): Promise<number> {
+    if (isTauri()) return invoke("process_due_recurring", { today });
+    const list = await this.listRecurring();
+    let count = 0;
+    for (const r of list) {
+      if (r.active && r.next_run_date <= today) {
+        await this.createTransaction({
+          wallet_id: r.wallet_id,
+          to_wallet_id: null,
+          category_id: r.category_id,
+          tx_type: r.tx_type,
+          amount: r.amount,
+          description: `${r.description} (متكرر)`,
+          tx_date: r.next_run_date,
+        });
+        const d = new Date(r.next_run_date + "T00:00:00");
+        if (r.frequency === "weekly") d.setDate(d.getDate() + 7);
+        else if (r.frequency === "yearly") d.setFullYear(d.getFullYear() + 1);
+        else d.setMonth(d.getMonth() + 1);
+        r.next_run_date = d.toISOString().slice(0, 10);
+        count++;
+      }
+    }
+    localStorage.setItem("masarifi_demo_recurring", JSON.stringify(list));
+    return count;
+  },
+  async exportBackupJson(): Promise<string> {
+    if (isTauri()) return invoke("export_backup_json");
+    const s = getInitialDemoStore();
+    const recurring_transactions = await this.listRecurring();
+    return JSON.stringify(
+      {
+        version: "1.1.0",
+        exported_at: new Date().toISOString(),
+        ...s,
+        recurring_transactions,
+      },
+      null,
+      2
+    );
+  },
+  async importBackupJson(jsonStr: string): Promise<void> {
+    if (isTauri()) return invoke("import_backup_json", { jsonStr });
+    const parsed = JSON.parse(jsonStr);
+    if (parsed.wallets && parsed.transactions) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+      if (parsed.recurring_transactions) {
+        localStorage.setItem(
+          "masarifi_demo_recurring",
+          JSON.stringify(parsed.recurring_transactions)
+        );
+      }
+    }
   },
 };

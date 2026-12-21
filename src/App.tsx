@@ -4,18 +4,23 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
+  Calendar,
   CreditCard,
   Download,
   HandCoins,
   Landmark,
   LayoutDashboard,
+  Lock,
   PieChart,
   Plus,
   Receipt,
+  RefreshCw,
   Settings,
+  ShieldCheck,
   Smartphone,
   Trash2,
   TrendingUp,
+  Upload,
   Wallet as WalletIcon,
   X,
 } from "lucide-react";
@@ -27,6 +32,7 @@ import type {
   DashboardSummary,
   Loan,
   LoanPayment,
+  RecurringTransaction,
   Transaction,
   Wallet,
 } from "./types";
@@ -34,6 +40,7 @@ import type {
 type Page =
   | "dashboard"
   | "transactions"
+  | "recurring"
   | "loans"
   | "wallets"
   | "budgets"
@@ -52,9 +59,17 @@ export default function App() {
   const [wallets, setWallets] = useState<Wallet[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [recurring, setRecurring] = useState<RecurringTransaction[]>([]);
   const [loans, setLoans] = useState<Loan[]>([]);
   const [budgets, setBudgets] = useState<BudgetStatus[]>([]);
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
+
+  // PIN Lock
+  const [pinEnabled, setPinEnabled] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [pinInput, setPinInput] = useState("");
+  const [pinError, setPinError] = useState("");
+  const [newPin, setNewPin] = useState("");
 
   // Filters
   const [txFilterType, setTxFilterType] = useState<string>("all");
@@ -63,31 +78,47 @@ export default function App() {
 
   // Modals
   const [showTxModal, setShowTxModal] = useState(false);
+  const [showRecurringModal, setShowRecurringModal] = useState(false);
   const [showWalletModal, setShowWalletModal] = useState(false);
   const [showLoanModal, setShowLoanModal] = useState(false);
   const [payLoanTarget, setPayLoanTarget] = useState<Loan | null>(null);
   const [historyLoanTarget, setHistoryLoanTarget] = useState<Loan | null>(null);
+  const [scheduleLoanTarget, setScheduleLoanTarget] = useState<Loan | null>(null);
   const [loanPayments, setLoanPayments] = useState<LoanPayment[]>([]);
   const [showBudgetModal, setShowBudgetModal] = useState(false);
+  const [statusMsg, setStatusMsg] = useState("");
 
   const refreshAll = async () => {
-    const [st, ws, cats, txs, lns, bgs, sum] = await Promise.all([
+    const [st, ws, cats, txs, recs, lns, bgs, sum, hasP] = await Promise.all([
       api.getSettings(),
       api.listWallets(),
       api.listCategories(),
       api.listTransactions(month),
+      api.listRecurring(),
       api.listLoans(),
       api.listBudgets(month),
       api.getDashboardSummary(month),
+      api.hasPin(),
     ]);
     setSettings(st);
     setWallets(ws);
     setCategories(cats);
     setTransactions(txs);
+    setRecurring(recs);
     setLoans(lns);
     setBudgets(bgs);
     setSummary(sum);
+    setPinEnabled(hasP);
   };
+
+  useEffect(() => {
+    (async () => {
+      const hasP = await api.hasPin();
+      if (hasP) setLocked(true);
+      await api.processDueRecurring(TODAY);
+      await refreshAll();
+    })();
+  }, []);
 
   useEffect(() => {
     refreshAll();
@@ -133,10 +164,11 @@ export default function App() {
   const navItems: { id: Page; label: string; icon: React.ReactNode }[] = [
     { id: "dashboard", label: "لوحة التحكم", icon: <LayoutDashboard size={19} /> },
     { id: "transactions", label: "المصاريف والدخل", icon: <Receipt size={19} /> },
+    { id: "recurring", label: "الفواتير المتكررة", icon: <RefreshCw size={19} /> },
     { id: "loans", label: "القروض والمديونية", icon: <HandCoins size={19} /> },
     { id: "wallets", label: "المحافظ والحسابات", icon: <WalletIcon size={19} /> },
     { id: "budgets", label: "الميزانيات والتقارير", icon: <PieChart size={19} /> },
-    { id: "settings", label: "الإعدادات", icon: <Settings size={19} /> },
+    { id: "settings", label: "الإعدادات والحماية", icon: <Settings size={19} /> },
   ];
 
   const pageMeta: Record<Page, { title: string; sub: string }> = {
@@ -147,6 +179,10 @@ export default function App() {
     transactions: {
       title: "المصاريف والدخل والتحويلات",
       sub: "سجل جميع معاملاتك اليومية وصدّرها لملف Excel / CSV",
+    },
+    recurring: {
+      title: "الفواتير والمعاملات المتكررة",
+      sub: "أتمتة الإيجار والاشتراكات والدخل الشهري الثابت",
     },
     loans: {
       title: "إدارة القروض والمديونية",
@@ -161,10 +197,69 @@ export default function App() {
       sub: "حدد سقفاً لكل تصنيف واحصل على تنبيه قبل تجاوزه",
     },
     settings: {
-      title: "إعدادات التطبيق",
-      sub: "تخصيص العملة والبيانات الشخصية",
+      title: "الإعدادات، الأمان، والنسخ الاحتياطي",
+      sub: "تخصيص العملة، قفل التطبيق (PIN)، والنسخ الاحتياطي لقاعدة البيانات",
     },
   };
+
+  if (locked) {
+    return (
+      <div
+        style={{
+          minHeight: "100vh",
+          display: "grid",
+          placeItems: "center",
+          padding: 20,
+        }}
+      >
+        <div className="card" style={{ width: "100%", maxWidth: 380, textAlign: "center" }}>
+          <div
+            className="brand-icon"
+            style={{ margin: "0 auto 14px", width: 52, height: 52 }}
+          >
+            <Lock size={24} />
+          </div>
+          <h2 style={{ marginBottom: 6 }}>ميزانيتي مقفول</h2>
+          <p style={{ fontSize: "0.86rem", color: "var(--text-muted)", marginBottom: 16 }}>
+            أدخل الرقم السري (PIN) للمتابعة
+          </p>
+          <form
+            className="form-grid"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const ok = await api.verifyPin(pinInput);
+              if (ok) {
+                setLocked(false);
+                setPinInput("");
+                setPinError("");
+              } else {
+                setPinError("الرقم السري غير صحيح");
+              }
+            }}
+          >
+            <input
+              type="password"
+              inputMode="numeric"
+              className="input"
+              placeholder="••••"
+              style={{ textAlign: "center", fontSize: "1.2rem", letterSpacing: 6 }}
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value)}
+              autoFocus
+            />
+            {pinError && (
+              <div style={{ color: "var(--danger)", fontSize: "0.82rem" }}>
+                {pinError}
+              </div>
+            )}
+            <button type="submit" className="btn btn-primary" style={{ justifyContent: "center" }}>
+              فتح التطبيق
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -496,6 +591,128 @@ export default function App() {
           </div>
         )}
 
+        {/* RECURRING TRANSACTIONS */}
+        {page === "recurring" && (
+          <>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: 16,
+                gap: 10,
+                flexWrap: "wrap",
+              }}
+            >
+              <button
+                className="btn"
+                onClick={async () => {
+                  const count = await api.processDueRecurring(TODAY);
+                  setStatusMsg(
+                    count > 0
+                      ? `تم تنفيذ ${count} معاملة متكررة مستحقة`
+                      : "لا توجد معاملات متكررة مستحقة اليوم"
+                  );
+                  refreshAll();
+                }}
+              >
+                <RefreshCw size={16} />
+                <span>تنفيذ المستحق الآن</span>
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={() => setShowRecurringModal(true)}
+              >
+                <Plus size={17} />
+                <span>إضافة فاتورة / معاملة متكررة</span>
+              </button>
+            </div>
+            {statusMsg && (
+              <div className="alert-banner alert-warning" style={{ marginBottom: 14 }}>
+                <span>{statusMsg}</span>
+                <button
+                  className="btn-danger-ghost"
+                  onClick={() => setStatusMsg("")}
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            )}
+            <div className="card">
+              {recurring.length === 0 ? (
+                <div className="empty-state">
+                  لا توجد معاملات متكررة مضافة بعد
+                </div>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>الوصف</th>
+                        <th>النوع</th>
+                        <th>التكرار</th>
+                        <th>المحفظة</th>
+                        <th>التنفيذ القادم</th>
+                        <th>المبلغ</th>
+                        <th>الحالة</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {recurring.map((r) => (
+                        <tr key={r.id}>
+                          <td style={{ fontWeight: 700 }}>{r.description}</td>
+                          <td>
+                            <span
+                              className={`badge ${
+                                r.tx_type === "income" ? "badge-income" : "badge-expense"
+                              }`}
+                            >
+                              {r.tx_type === "income" ? "دخل" : "مصروف"}
+                            </span>
+                          </td>
+                          <td>
+                            {r.frequency === "weekly"
+                              ? "أسبوعي"
+                              : r.frequency === "yearly"
+                              ? "سنوي"
+                              : "شهري"}
+                          </td>
+                          <td>{r.wallet_name}</td>
+                          <td>{r.next_run_date}</td>
+                          <td style={{ fontWeight: 700 }}>{fmt(r.amount)}</td>
+                          <td>
+                            <button
+                              className="btn btn-sm"
+                              onClick={async () => {
+                                await api.toggleRecurring(r.id, !r.active);
+                                refreshAll();
+                              }}
+                            >
+                              {r.active ? "نشط" : "متوقف"}
+                            </button>
+                          </td>
+                          <td>
+                            <button
+                              className="btn-danger-ghost"
+                              onClick={async () => {
+                                await api.deleteRecurring(r.id);
+                                refreshAll();
+                              }}
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
         {/* LOANS & DEBTS */}
         {page === "loans" && (
           <>
@@ -670,6 +887,13 @@ export default function App() {
                           }}
                         >
                           سجل الدفعات
+                        </button>
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => setScheduleLoanTarget(loan)}
+                        >
+                          <Calendar size={14} />
+                          <span>جدول الأقساط</span>
                         </button>
                         <button
                           className="btn btn-danger-ghost btn-sm"
@@ -889,8 +1113,112 @@ export default function App() {
 
             <div className="card">
               <div className="card-header">
+                <div className="card-title">
+                  <ShieldCheck size={18} color="#10b981" />
+                  <span>قفل التطبيق (PIN)</span>
+                </div>
+                <span className={`badge ${pinEnabled ? "badge-income" : "badge-warning"}`}>
+                  {pinEnabled ? "مُفعّل" : "غير مُفعّل"}
+                </span>
+              </div>
+              <form
+                className="form-grid"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!newPin.trim()) return;
+                  await api.setPin(newPin.trim());
+                  setNewPin("");
+                  setStatusMsg("تم حفظ الرقم السري لقفل التطبيق بنجاح");
+                  refreshAll();
+                }}
+              >
+                <div className="field">
+                  <label>{pinEnabled ? "تغيير الرقم السري" : "تعيين رقم سري جديد"}</label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    className="input"
+                    placeholder="مثال: 1234"
+                    value={newPin}
+                    onChange={(e) => setNewPin(e.target.value)}
+                  />
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button type="submit" className="btn btn-primary">
+                    <Lock size={15} />
+                    <span>{pinEnabled ? "تحديث الـ PIN" : "تفعيل القفل"}</span>
+                  </button>
+                  {pinEnabled && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={async () => {
+                        await api.setPin(null);
+                        setStatusMsg("تم إلغاء قفل التطبيق");
+                        refreshAll();
+                      }}
+                    >
+                      إلغاء القفل
+                    </button>
+                  )}
+                </div>
+              </form>
+            </div>
+
+            <div className="card">
+              <div className="card-header">
+                <div className="card-title">النسخ الاحتياطي والاستعادة</div>
+              </div>
+              <p style={{ fontSize: "0.86rem", color: "var(--text-muted)", marginBottom: 14 }}>
+                احفظ نسخة احتياطية كاملة من محافظك ومعاملاتك وقروضك بصيغة JSON أو استعدها في أي وقت.
+              </p>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                <button
+                  className="btn btn-primary"
+                  onClick={async () => {
+                    const json = await api.exportBackupJson();
+                    const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `mizaniyati-backup-${TODAY}.json`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    setStatusMsg("تم تصدير النسخة الاحتياطية بنجاح");
+                  }}
+                >
+                  <Download size={16} />
+                  <span>تصدير نسخة احتياطية</span>
+                </button>
+                <label className="btn" style={{ cursor: "pointer" }}>
+                  <Upload size={16} />
+                  <span>استعادة من ملف</span>
+                  <input
+                    type="file"
+                    accept=".json"
+                    style={{ display: "none" }}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const text = await file.text();
+                      await api.importBackupJson(text);
+                      setStatusMsg("تمت استعادة النسخة الاحتياطية بنجاح");
+                      refreshAll();
+                    }}
+                  />
+                </label>
+              </div>
+              {statusMsg && (
+                <div style={{ marginTop: 12, fontSize: "0.84rem", color: "var(--primary)" }}>
+                  {statusMsg}
+                </div>
+              )}
+            </div>
+
+            <div className="card">
+              <div className="card-header">
                 <div className="card-title">حول التطبيق والحقوق والتواصل</div>
-                <span className="badge badge-income">v1.0.0</span>
+                <span className="badge badge-income">v1.1.0</span>
               </div>
               <p style={{ fontSize: "0.9rem", color: "var(--text-muted)", marginBottom: 14 }}>
                 تطبيق <strong>ميزانيتي</strong> لإدارة المصاريف الشخصية والقروض والمديونية،
@@ -1071,6 +1399,240 @@ export default function App() {
           }}
         />
       )}
+
+      {showRecurringModal && (
+        <AddRecurringModal
+          wallets={wallets}
+          categories={categories}
+          onClose={() => setShowRecurringModal(false)}
+          onSave={async (data) => {
+            await api.createRecurring(data);
+            setShowRecurringModal(false);
+            refreshAll();
+          }}
+        />
+      )}
+
+      {scheduleLoanTarget && (
+        <LoanScheduleModal
+          loan={scheduleLoanTarget}
+          fmt={fmt}
+          onClose={() => setScheduleLoanTarget(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function AddRecurringModal({
+  wallets,
+  categories,
+  onClose,
+  onSave,
+}: {
+  wallets: Wallet[];
+  categories: Category[];
+  onClose: () => void;
+  onSave: (data: any) => void;
+}) {
+  const [txType, setTxType] = useState<"expense" | "income">("expense");
+  const [walletId, setWalletId] = useState<number>(wallets[0]?.id || 1);
+  const filteredCats = categories.filter((c) => c.kind === txType);
+  const [categoryId, setCategoryId] = useState<number>(filteredCats[0]?.id || 1);
+  const [amount, setAmount] = useState("");
+  const [description, setDescription] = useState("");
+  const [frequency, setFrequency] = useState<"weekly" | "monthly" | "yearly">("monthly");
+  const [nextRunDate, setNextRunDate] = useState(TODAY);
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <h3>إضافة معاملة متكررة</h3>
+          <button className="btn-danger-ghost" onClick={onClose}>
+            <X size={18} />
+          </button>
+        </div>
+        <form
+          className="form-grid"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onSave({
+              wallet_id: walletId,
+              category_id: categoryId,
+              tx_type: txType,
+              amount: Number(amount),
+              description,
+              frequency,
+              next_run_date: nextRunDate,
+            });
+          }}
+        >
+          <div className="form-row">
+            <div className="field">
+              <label>النوع</label>
+              <select
+                className="select"
+                value={txType}
+                onChange={(e) => setTxType(e.target.value as any)}
+              >
+                <option value="expense">مصروف</option>
+                <option value="income">دخل</option>
+              </select>
+            </div>
+            <div className="field">
+              <label>التكرار</label>
+              <select
+                className="select"
+                value={frequency}
+                onChange={(e) => setFrequency(e.target.value as any)}
+              >
+                <option value="weekly">أسبوعي</option>
+                <option value="monthly">شهري</option>
+                <option value="yearly">سنوي</option>
+              </select>
+            </div>
+          </div>
+          <div className="form-row">
+            <div className="field">
+              <label>المبلغ</label>
+              <input
+                type="number"
+                required
+                step="0.01"
+                className="input"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>تاريخ التنفيذ القادم</label>
+              <input
+                type="date"
+                required
+                className="input"
+                value={nextRunDate}
+                onChange={(e) => setNextRunDate(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="form-row">
+            <div className="field">
+              <label>المحفظة</label>
+              <select
+                className="select"
+                value={walletId}
+                onChange={(e) => setWalletId(Number(e.target.value))}
+              >
+                {wallets.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label>التصنيف</label>
+              <select
+                className="select"
+                value={categoryId}
+                onChange={(e) => setCategoryId(Number(e.target.value))}
+              >
+                {filteredCats.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="field">
+            <label>الوصف</label>
+            <input
+              required
+              className="input"
+              placeholder="مثال: إيجار، راتب، إنترنت..."
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+            />
+          </div>
+          <button type="submit" className="btn btn-primary">
+            حفظ المعاملة المتكررة
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function LoanScheduleModal({
+  loan,
+  fmt,
+  onClose,
+}: {
+  loan: Loan;
+  fmt: (n: number) => string;
+  onClose: () => void;
+}) {
+  const count = Math.max(1, loan.installments_count);
+  const perInstallment = loan.total_amount / count;
+  const rows = Array.from({ length: count }, (_, idx) => {
+    const d = new Date(loan.start_date + "T00:00:00");
+    d.setMonth(d.getMonth() + idx + 1);
+    const dateStr = d.toISOString().slice(0, 10);
+    const coveredByPaid = loan.paid_amount + 0.01 >= perInstallment * (idx + 1);
+    const status = coveredByPaid
+      ? "مدفوع"
+      : dateStr < TODAY
+      ? "متأخر"
+      : "قادم";
+    return { num: idx + 1, dateStr, amount: perInstallment, status };
+  });
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <h3>جدول الأقساط: {loan.person_or_entity}</h3>
+          <button className="btn-danger-ghost" onClick={onClose}>
+            <X size={18} />
+          </button>
+        </div>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>تاريخ الاستحقاق</th>
+                <th>قيمة القسط</th>
+                <th>الحالة</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.num}>
+                  <td>{r.num}</td>
+                  <td>{r.dateStr}</td>
+                  <td style={{ fontWeight: 700 }}>{fmt(r.amount)}</td>
+                  <td>
+                    <span
+                      className={`badge ${
+                        r.status === "مدفوع"
+                          ? "badge-income"
+                          : r.status === "متأخر"
+                          ? "badge-expense"
+                          : "badge-warning"
+                      }`}
+                    >
+                      {r.status}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   );
 }

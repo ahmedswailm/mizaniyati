@@ -170,6 +170,45 @@ pub struct AppSettings {
     pub user_name: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecurringTransaction {
+    pub id: i64,
+    pub wallet_id: i64,
+    pub wallet_name: String,
+    pub category_id: Option<i64>,
+    pub category_name: String,
+    pub tx_type: String, // "expense" | "income"
+    pub amount: f64,
+    pub description: String,
+    pub frequency: String, // "weekly" | "monthly" | "yearly"
+    pub next_run_date: String,
+    pub active: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewRecurringTransaction {
+    pub wallet_id: i64,
+    pub category_id: Option<i64>,
+    pub tx_type: String,
+    pub amount: f64,
+    pub description: String,
+    pub frequency: String,
+    pub next_run_date: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupPayload {
+    pub version: String,
+    pub exported_at: String,
+    pub settings: AppSettings,
+    pub wallets: Vec<Wallet>,
+    pub categories: Vec<Category>,
+    pub transactions: Vec<Transaction>,
+    pub loans: Vec<Loan>,
+    pub recurring_transactions: Vec<RecurringTransaction>,
+}
+
 pub fn init_db(path: &Path) -> SqlResult<Connection> {
     let conn = Connection::open(path)?;
     setup_schema(&conn)?;
@@ -262,6 +301,21 @@ fn setup_schema(conn: &Connection) -> SqlResult<()> {
             alert_threshold REAL NOT NULL DEFAULT 80.0,
             UNIQUE(category_id, month),
             FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS recurring_transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            wallet_id INTEGER NOT NULL,
+            category_id INTEGER,
+            tx_type TEXT NOT NULL,
+            amount REAL NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            frequency TEXT NOT NULL,
+            next_run_date TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (wallet_id) REFERENCES wallets(id) ON DELETE CASCADE,
+            FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL
         );
         ",
     )?;
@@ -957,6 +1011,285 @@ pub fn export_transactions_csv(conn: &Connection, month: Option<&str>) -> SqlRes
     Ok(csv)
 }
 
+// --- PIN Lock ---
+fn hash_pin(pin: &str) -> String {
+    // Deterministic 64-bit FNV-1a + mixing for local PIN verification
+    let mut h1: u64 = 0xcbf29ce484222325;
+    let mut h2: u64 = 0x84222325cbf29ce4;
+    for b in pin.as_bytes() {
+        h1 ^= *b as u64;
+        h1 = h1.wrapping_mul(0x100000001b3);
+        h2 = h2.wrapping_mul(0x9e3779b97f4a7c15) ^ (*b as u64);
+    }
+    format!("{:016x}{:016x}", h1, h2)
+}
+
+pub fn has_pin(conn: &Connection) -> SqlResult<bool> {
+    let val: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'pin_hash'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    Ok(!val.is_empty())
+}
+
+pub fn set_pin(conn: &Connection, pin: Option<&str>) -> SqlResult<()> {
+    let hashed = match pin {
+        Some(p) if !p.trim().is_empty() => hash_pin(p.trim()),
+        _ => String::new(),
+    };
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('pin_hash', ?1)",
+        params![hashed],
+    )?;
+    Ok(())
+}
+
+pub fn verify_pin(conn: &Connection, pin: &str) -> SqlResult<bool> {
+    let stored: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'pin_hash'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if stored.is_empty() {
+        return Ok(true);
+    }
+    Ok(stored == hash_pin(pin.trim()))
+}
+
+// --- Recurring Transactions ---
+pub fn list_recurring(conn: &Connection) -> SqlResult<Vec<RecurringTransaction>> {
+    let sql = "
+        SELECT r.id, r.wallet_id, w.name, r.category_id, COALESCE(c.name, 'غير مصنف'),
+               r.tx_type, r.amount, r.description, r.frequency, r.next_run_date, r.active, r.created_at
+        FROM recurring_transactions r
+        JOIN wallets w ON r.wallet_id = w.id
+        LEFT JOIN categories c ON r.category_id = c.id
+        ORDER BY r.active DESC, r.next_run_date ASC
+    ";
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([], |row| {
+        let active_int: i64 = row.get(10)?;
+        Ok(RecurringTransaction {
+            id: row.get(0)?,
+            wallet_id: row.get(1)?,
+            wallet_name: row.get(2)?,
+            category_id: row.get(3)?,
+            category_name: row.get(4)?,
+            tx_type: row.get(5)?,
+            amount: row.get(6)?,
+            description: row.get(7)?,
+            frequency: row.get(8)?,
+            next_run_date: row.get(9)?,
+            active: active_int != 0,
+            created_at: row.get(11)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn create_recurring(
+    conn: &Connection,
+    input: NewRecurringTransaction,
+) -> SqlResult<RecurringTransaction> {
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    conn.execute(
+        "INSERT INTO recurring_transactions (wallet_id, category_id, tx_type, amount, description, frequency, next_run_date, active, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)",
+        params![
+            input.wallet_id,
+            input.category_id,
+            input.tx_type,
+            input.amount,
+            input.description,
+            input.frequency,
+            input.next_run_date,
+            now
+        ],
+    )?;
+    let id = conn.last_insert_rowid();
+    let items = list_recurring(conn)?;
+    Ok(items.into_iter().find(|r| r.id == id).unwrap())
+}
+
+pub fn toggle_recurring(conn: &Connection, id: i64, active: bool) -> SqlResult<()> {
+    conn.execute(
+        "UPDATE recurring_transactions SET active = ?1 WHERE id = ?2",
+        params![if active { 1 } else { 0 }, id],
+    )?;
+    Ok(())
+}
+
+pub fn delete_recurring(conn: &Connection, id: i64) -> SqlResult<()> {
+    conn.execute("DELETE FROM recurring_transactions WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+fn advance_date(date_str: &str, frequency: &str) -> String {
+    use chrono::Datelike;
+    if let Ok(d) = chrono::NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
+        let next = match frequency {
+            "weekly" => d + chrono::Duration::days(7),
+            "yearly" => chrono::NaiveDate::from_ymd_opt(d.year() + 1, d.month(), d.day())
+                .unwrap_or(d + chrono::Duration::days(365)),
+            _ => {
+                // monthly
+                let mut y = d.year();
+                let mut m = d.month() + 1;
+                if m > 12 {
+                    m = 1;
+                    y += 1;
+                }
+                let day = d.day().min(28);
+                chrono::NaiveDate::from_ymd_opt(y, m, day)
+                    .unwrap_or(d + chrono::Duration::days(30))
+            }
+        };
+        return next.format("%Y-%m-%d").to_string();
+    }
+    date_str.to_string()
+}
+
+pub fn process_due_recurring(conn: &mut Connection, today: &str) -> SqlResult<usize> {
+    use chrono::Datelike;
+    let due: Vec<RecurringTransaction> = list_recurring(conn)?
+        .into_iter()
+        .filter(|r| r.active && r.next_run_date.as_str() <= today)
+        .collect();
+    let count = due.len();
+    for r in due {
+        create_transaction(
+            conn,
+            NewTransaction {
+                wallet_id: r.wallet_id,
+                to_wallet_id: None,
+                category_id: r.category_id,
+                tx_type: r.tx_type,
+                amount: r.amount,
+                description: format!("{} (متكرر)", r.description),
+                tx_date: r.next_run_date.clone(),
+            },
+        )?;
+        let next_date = advance_date(&r.next_run_date, &r.frequency);
+        conn.execute(
+            "UPDATE recurring_transactions SET next_run_date = ?1 WHERE id = ?2",
+            params![next_date, r.id],
+        )?;
+    }
+    Ok(count)
+}
+
+// --- Backup & Restore ---
+pub fn export_backup_json(conn: &Connection) -> SqlResult<String> {
+    let payload = BackupPayload {
+        version: "1.1.0".to_string(),
+        exported_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        settings: get_settings(conn)?,
+        wallets: list_wallets(conn)?,
+        categories: list_categories(conn)?,
+        transactions: list_transactions(conn, None)?,
+        loans: list_loans(conn)?,
+        recurring_transactions: list_recurring(conn)?,
+    };
+    serde_json::to_string_pretty(&payload)
+        .map_err(|e| rusqlite::Error::InvalidParameterName(e.to_string()))
+}
+
+pub fn import_backup_json(conn: &mut Connection, json_str: &str) -> SqlResult<()> {
+    let payload: BackupPayload = serde_json::from_str(json_str)
+        .map_err(|e| rusqlite::Error::InvalidParameterName(e.to_string()))?;
+
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "
+        DELETE FROM loan_payments;
+        DELETE FROM loans;
+        DELETE FROM transactions;
+        DELETE FROM recurring_transactions;
+        DELETE FROM budgets;
+        DELETE FROM wallets;
+        ",
+    )?;
+
+    tx.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('currency', ?1), ('user_name', ?2)",
+        params![payload.settings.currency, payload.settings.user_name],
+    )?;
+
+    for w in payload.wallets {
+        tx.execute(
+            "INSERT INTO wallets (id, name, wallet_type, balance, color, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![w.id, w.name, w.wallet_type, w.balance, w.color, w.created_at],
+        )?;
+    }
+
+    for t in payload.transactions {
+        tx.execute(
+            "INSERT INTO transactions (id, wallet_id, to_wallet_id, category_id, tx_type, amount, description, tx_date, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                t.id,
+                t.wallet_id,
+                t.to_wallet_id,
+                t.category_id,
+                t.tx_type,
+                t.amount,
+                t.description,
+                t.tx_date,
+                t.created_at
+            ],
+        )?;
+    }
+
+    for l in payload.loans {
+        tx.execute(
+            "INSERT INTO loans (id, person_or_entity, direction, principal_amount, interest_rate, total_amount, paid_amount, installments_count, start_date, due_date, status, notes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                l.id,
+                l.person_or_entity,
+                l.direction,
+                l.principal_amount,
+                l.interest_rate,
+                l.total_amount,
+                l.paid_amount,
+                l.installments_count,
+                l.start_date,
+                l.due_date,
+                l.status,
+                l.notes,
+                l.created_at
+            ],
+        )?;
+    }
+
+    for r in payload.recurring_transactions {
+        tx.execute(
+            "INSERT INTO recurring_transactions (id, wallet_id, category_id, tx_type, amount, description, frequency, next_run_date, active, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                r.id,
+                r.wallet_id,
+                r.category_id,
+                r.tx_type,
+                r.amount,
+                r.description,
+                r.frequency,
+                r.next_run_date,
+                if r.active { 1 } else { 0 },
+                r.created_at
+            ],
+        )?;
+    }
+
+    tx.commit()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1100,5 +1433,43 @@ mod tests {
         let csv = export_transactions_csv(&conn, Some("2026-12")).unwrap();
         assert!(csv.contains("غداء"));
         assert!(csv.starts_with('\u{FEFF}'));
+    }
+
+    #[test]
+    fn test_pin_lock_and_recurring_and_backup() {
+        let mut conn = init_in_memory().unwrap();
+        assert!(!has_pin(&conn).unwrap());
+        set_pin(&conn, Some("1234")).unwrap();
+        assert!(has_pin(&conn).unwrap());
+        assert!(verify_pin(&conn, "1234").unwrap());
+        assert!(!verify_pin(&conn, "9999").unwrap());
+
+        let wallets = list_wallets(&conn).unwrap();
+        let cash_id = wallets[0].id;
+        create_recurring(
+            &conn,
+            NewRecurringTransaction {
+                wallet_id: cash_id,
+                category_id: Some(1),
+                tx_type: "expense".into(),
+                amount: 300.0,
+                description: "اشتراك إنترنت".into(),
+                frequency: "monthly".into(),
+                next_run_date: "2026-12-01".into(),
+            },
+        )
+        .unwrap();
+
+        let executed = process_due_recurring(&mut conn, "2026-12-21").unwrap();
+        assert_eq!(executed, 1);
+        let rec = list_recurring(&conn).unwrap();
+        assert_eq!(rec[0].next_run_date, "2027-01-01");
+
+        let backup = export_backup_json(&conn).unwrap();
+        assert!(backup.contains("اشتراك إنترنت"));
+
+        let mut conn2 = init_in_memory().unwrap();
+        import_backup_json(&mut conn2, &backup).unwrap();
+        assert_eq!(list_recurring(&conn2).unwrap().len(), 1);
     }
 }

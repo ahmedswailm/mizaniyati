@@ -2,7 +2,8 @@ use masarifi_core as db;
 
 use db::{
     AppSettings, AppState, BudgetStatus, Category, DashboardSummary, Loan, LoanPayment, NewLoan,
-    NewLoanPayment, NewTransaction, NewWallet, Transaction, UpsertBudget, Wallet,
+    NewLoanPayment, NewRecurringTransaction, NewTransaction, NewWallet, RecurringTransaction,
+    Transaction, UpsertBudget, Wallet,
 };
 use std::sync::Mutex;
 use tauri::Manager;
@@ -125,6 +126,66 @@ fn export_transactions_csv(state: tauri::State<AppState>, month: Option<String>)
     db::export_transactions_csv(&conn, month.as_deref()).map_err(map_err)
 }
 
+#[tauri::command]
+fn has_pin(state: tauri::State<AppState>) -> Result<bool, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::has_pin(&conn).map_err(map_err)
+}
+
+#[tauri::command]
+fn set_pin(state: tauri::State<AppState>, pin: Option<String>) -> Result<(), String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::set_pin(&conn, pin.as_deref()).map_err(map_err)
+}
+
+#[tauri::command]
+fn verify_pin(state: tauri::State<AppState>, pin: String) -> Result<bool, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::verify_pin(&conn, &pin).map_err(map_err)
+}
+
+#[tauri::command]
+fn list_recurring(state: tauri::State<AppState>) -> Result<Vec<RecurringTransaction>, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::list_recurring(&conn).map_err(map_err)
+}
+
+#[tauri::command]
+fn create_recurring(state: tauri::State<AppState>, input: NewRecurringTransaction) -> Result<RecurringTransaction, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::create_recurring(&conn, input).map_err(map_err)
+}
+
+#[tauri::command]
+fn toggle_recurring(state: tauri::State<AppState>, id: i64, active: bool) -> Result<(), String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::toggle_recurring(&conn, id, active).map_err(map_err)
+}
+
+#[tauri::command]
+fn delete_recurring(state: tauri::State<AppState>, id: i64) -> Result<(), String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::delete_recurring(&conn, id).map_err(map_err)
+}
+
+#[tauri::command]
+fn process_due_recurring(state: tauri::State<AppState>, today: String) -> Result<usize, String> {
+    let mut conn = state.db.lock().map_err(map_err)?;
+    db::process_due_recurring(&mut conn, &today).map_err(map_err)
+}
+
+#[tauri::command]
+fn export_backup_json(state: tauri::State<AppState>) -> Result<String, String> {
+    let conn = state.db.lock().map_err(map_err)?;
+    db::export_backup_json(&conn).map_err(map_err)
+}
+
+#[tauri::command]
+fn import_backup_json(state: tauri::State<AppState>, json_str: String) -> Result<(), String> {
+    let mut conn = state.db.lock().map_err(map_err)?;
+    db::import_backup_json(&mut conn, &json_str).map_err(map_err)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -161,6 +222,16 @@ pub fn run() {
             delete_budget,
             get_dashboard_summary,
             export_transactions_csv,
+            has_pin,
+            set_pin,
+            verify_pin,
+            list_recurring,
+            create_recurring,
+            toggle_recurring,
+            delete_recurring,
+            process_due_recurring,
+            export_backup_json,
+            import_backup_json,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -31,9 +31,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v1.0.0
-          releaseName: "Mizaniyati v1.0.0 (ميزانيتي)"
-          releaseBody: "الإصدار الأول من تطبيق **ميزانيتي** لإدارة المصاريف الشخصية والقروض والمديونية (ملف تثبيت Windows .exe)."
+          tagName: v1.1.0
+          releaseName: "Mizaniyati v1.1.0 (ميزانيتي)"
+          releaseBody: "الإصدار v1.1.0 من تطبيق **ميزانيتي**: قفل التطبيق (PIN)، المعاملات المتكررة، جدول الأقساط التفصيلي، والنسخ الاحتياطي والاستعادة."
           releaseDraft: false
           prerelease: false
           args: --target x86_64-pc-windows-msvc
